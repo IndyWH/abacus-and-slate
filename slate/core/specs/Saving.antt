@@ -1,0 +1,80 @@
+-- Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+-- How a save names its files, and what it asks of Linux. The new content goes to a temporary file in the same
+-- folder. Only when all of it is on the disk does that file take the old one's place, in one step.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌
+from Rattle.std.specs.System.Linux use request
+from RattleDenotation.Platform use Exchange, SystemRequest
+from RattleGenerated.Prelude use None, Option, Some
+from RattleLanguage.Options use any
+from native.Bool use eqb, leb
+from native.List use get_or
+from std.Bool use cond, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from text.TextBytes use bytes
+
+-- A path up to its last slash, and with it. 47 is a slash.
+abbrev pub folder : (path : List ℕ) → List ℕ
+folder [] = []
+folder (byte ∷ rest) = cond (any (eqb 47) (byte ∷ rest)) (byte ∷ folder rest) []
+
+-- What comes after that.
+abbrev pub own_name : (path : List ℕ) → List ℕ
+own_name [] = []
+own_name (byte ∷ rest) = cond (any (eqb 47) (byte ∷ rest)) (own_name rest) (byte ∷ rest)
+
+-- `.slate-save-a` in the same folder. If that exists, it is `b`, and so on up to `z`.
+abbrev pub temporary : (path : List ℕ) (letter : ℕ) → List ℕ
+temporary path letter = folder path ++ (bytes ".slate-save-" ++ [ letter ])
+
+-- ---- The calls. Each path ends with a zero byte.
+
+abbrev pub look_at : (path : List ℕ) → SystemRequest
+look_at path = request "stat" [] [ path ++ [ 0 ] ]
+
+-- 0xffffff9c is the working directory. The flags say that the file must be new: if there is one of this name
+-- already, Linux has to refuse, and leaves that one as it is.
+abbrev pub make_new : (path : List ℕ) → SystemRequest
+make_new path = request "openat" [ 0xffffff9c, 0x801c1, 0x1b6 ] [ path ++ [ 0 ] ]
+
+abbrev pub set_rights : (file rights : ℕ) → SystemRequest
+set_rights file rights = request "fchmod" [ file, rights ] []
+
+abbrev pub flush : (file : ℕ) → SystemRequest
+flush file = request "fsync" [ file ] []
+
+abbrev pub close_it : (file : ℕ) → SystemRequest
+close_it file = request "close" [ file ] []
+
+-- One step: the new name stands for the old file or for the new one, and never for anything else.
+abbrev pub rename_to : (old new : List ℕ) → SystemRequest
+rename_to old new = request "rename" [] [ old ++ [ 0 ], new ++ [ 0 ] ]
+
+abbrev pub remove : (path : List ℕ) → SystemRequest
+remove path = request "unlink" [] [ path ++ [ 0 ] ]
+
+-- The folder itself, opened only to flush it.
+abbrev pub open_folder : (path : List ℕ) → SystemRequest
+open_folder path = request "openat" [ 0xffffff9c, 0x90100, 0 ] [ (folder path ++ [ 46 ]) ++ [ 0 ] ]
+
+-- ---- What `stat` says of the old file. Its bytes 24 and 25 are the lower half of the mode.
+
+abbrev pub facts_of : Exchange → List ℕ
+facts_of call = get_or call.received 0 []
+
+-- The file's rights, if it is an ordinary file that its owner may write. Only such a file is ever replaced.
+abbrev pub rights_of : (facts : List ℕ) → Option ℕ
+rights_of facts =
+    let low = get_or facts 24 0 in
+    let high = get_or facts 25 0 in
+    cond (eqb (high / 16) 8 && leb 128 low) (Some (low + high % 2 * 256)) None
+
+-- ---- Replies
+
+abbrev pub not_replaceable : List ℕ
+not_replaceable = bytes "error: the old file is read-only, or not an ordinary file"
+
+-- The new file is in place, but the folder could not be flushed.
+abbrev pub unsure : List ℕ
+unsure = bytes "error: the new file is in place, but Linux could not confirm that it is safely on the disk"

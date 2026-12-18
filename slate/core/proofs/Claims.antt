@@ -1,0 +1,18 @@
+-- Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+-- The claims, proved. `specs/Claims.antt` says what each of them means.
+
+from Rattle.editor_core.crate.proofs.Chain use claim4
+from Rattle.editor_core.crate.proofs.Edits use claim1, claim2, claim3, claim5
+from Rattle.editor_core.crate.proofs.RoundTrip use claim6, claim_lines
+from Rattle.editor_core.crate.proofs.Scalars use claim6_applies, claim7
+from Rattle.editor_core.crate.proofs.SafeSaves use claim10, claim8, claim9
+from Rattle.editor_core.specs.Claims use
+    Claim1, Claim10, Claim2, Claim3, Claim4, Claim5, Claim6, Claim6Applies, Claim7, Claim8, Claim9,
+    ClaimLines
+
+pub all_claims :
+    Claim1 × Claim2 × Claim3 × Claim4 × Claim5 × (Claim6 × Claim6Applies) × Claim7 × ClaimLines
+    × Claim8 × Claim9 × Claim10
+all_claims = (claim1, claim2, claim3, claim4, claim5, (claim6, claim6_applies), claim7, claim_lines,
+    claim8, claim9, claim10)

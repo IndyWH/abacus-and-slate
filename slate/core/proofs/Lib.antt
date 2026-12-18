@@ -1,0 +1,121 @@
+-- Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod History
+pub mod Editing
+pub mod Characters
+pub mod Words
+pub mod Telling
+pub mod Calling
+pub mod Saving
+
+mod Guarantee
+
+-- The claims
+pub mod Edits
+pub mod Chain
+pub mod RoundTrip
+pub mod Scalars
+pub mod SafeSaves
+pub mod Claims
+
+pub from Rattle.editor_core.crate.proofs.Editing use
+    document-impl-Editor-edit-returns, document-impl-Editor-redo-put-requires,
+    document-impl-Editor-redo-returns, document-impl-Editor-replace-returns,
+    document-impl-Editor-undo-put-requires, document-impl-Editor-undo-returns,
+    document-put-returns-clause-new, document-put-returns-clause-old
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_clones
+from Rattle.editor_core.crate.needs use
+    command-strip-returns-goal, command-strip-returns-then-len-len-goal, markdown-decode-loop-letter-preserved-goal, markdown-decode-returns-else-from_utf8-goal,
+    markdown-decode-returns-goal
+from Rattle.editor_core.crate.proofs.Words use other_start, same_start, too_short
+from std.Logic use inl, inr
+from native.List use drop, take
+from Rattle.editor_core.crate.proofs.Characters use decodes, decodes_nothing, splits_first
+from Rattle.core.specs.Text.Characters use characters_of
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+from RattleGenerated.Prelude use Some
+from std.List use append-nil, append_assoc, [], ◌++◌, ◌∷◌
+
+pub from Rattle.editor_core.crate.proofs.Calling use
+    open_file-openat-answer-requires, open_file-openat-answer-always, open_file-returns-then-answer-lt0,
+    open_file-close-always, open_file-returns-then-file-lt3, open_file-returns, read_all-read-always,
+    read_all-returns-then-count-eq0, read_all-returns-in-Err, read_all-loop-file-preserved,
+    write_all-write-always, write_all-returns-in-Err, write_all-loop-left-preserved, write_all-returns,
+    print-write-count-always, print-returns-in_err-count, print-loop-left-preserved, print-returns,
+    load-open_file-requires, load-returns-in-Err, load-read_all-requires, load-close-always, load-returns,
+    answer-load-requires, answer-store-requires, answer-returns, serve-print-requires, serve-returns,
+    run-loop-count-init, run-read-count-always, run-returns-in_err-count, run-returns-then-count-eq0,
+    run-loop-byte-init, run-serve-requires, run-returns-in_err-serve, run-loop-byte-preserved,
+    run-loop-count-preserved, main-returns
+
+pub from Rattle.editor_core.crate.proofs.Saving use
+    saving-rights_of-returns, look-stat-answer-requires, look-stat-answer-always, look-returns-then-answer-eq,
+    look-returns-in-Err, look-returns, make-openat-answer-requires, make-openat-answer-always,
+    make-returns-then-answer-lt0, make-returns-then-file-ge3, make-close-always, make-discard-requires,
+    make-returns-else-answer-lt0, make-loop-answer-preserved, set_rights-fchmod-always, set_rights-returns,
+    flush-fsync-always, flush-returns, discard-unlink-requires, discard-unlink-always, discard-returns,
+    replace-rename-requires, replace-rename-always, replace-discard-requires, replace-returns-in-Err,
+    replace-settle-requires, replace-returns, settle-openat-answer-requires, settle-openat-answer-always,
+    settle-returns-then-answer-lt0, settle-fsync-always, settle-close-always, settle-returns,
+    store-look-requires, store-make-requires, store-returns-in-Err, store-returns-in-Err-2,
+    store-fill-requires, store-close-always, store-discard-requires, store-returns-in-Err-3,
+    store-close-2-always, store-discard-in-Err-requires, store-returns-in-Err-4, store-replace-requires,
+    store-returns
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub markdown-decode-returns-else-from_utf8 {𝓁} : markdown-decode-returns-else-from_utf8-goal {𝓁}
+markdown-decode-returns-else-from_utf8 known =
+    sym (decodes_nothing known.args.bytes.now (rw known.in-Err.is at known.from_utf8-text.ensures.value))
+
+pub markdown-decode-loop-letter-preserved {𝓁} : markdown-decode-loop-letter-preserved-goal {𝓁}
+markdown-decode-loop-letter-preserved known =
+    let before = known.loop-letter.letter-iterator in
+    let letter = known.in-Some.field-0 in
+    let after = known.borrow-next.new in
+    let first = rw known.in-Some.is at known.next.ensures.value.lower in
+    let (valid, splits) = splits_first before letter after known.loop-letter.invariant.0 first in
+    (valid,
+      ap (◌++ characters_of after) known.push.ensures.value
+        ∙ append_assoc known.loop-letter.letters [ letter ] (characters_of after)
+        ∙ ap (known.loop-letter.letters ++◌) (sym splits)
+        ∙ known.loop-letter.invariant.1)
+
+pub markdown-decode-returns {𝓁} : markdown-decode-returns-goal {𝓁}
+markdown-decode-returns known =
+    let ended = rw known.in-None.is at known.next.ensures.value.lower in
+    let checks = rw known.in-Ok.is at known.from_utf8-text.ensures.value in
+    sym (decodes known.args.bytes.now checks.0
+        ∙ ap Some (sym known.loop-letter.invariant.1
+          ∙ ap (λ it. known.loop-letter.letters ++ characters_of it) ended.2
+          ∙ append-nil known.loop-letter.letters))
+
+pub command-strip-returns-then-len-len {𝓁} : command-strip-returns-then-len-len-goal {𝓁}
+command-strip-returns-then-len-len known =
+    sym (too_short known.args.word.now known.args.line.now
+      (omega only (known.if-len-len.is, known.len.ensures.value, known.len-2.ensures.value)))
+
+pub command-strip-returns {𝓁} : command-strip-returns-goal {𝓁}
+command-strip-returns known =
+    let word = known.args.word.now in
+    let line = known.args.line.now in
+    let front = known.split_at-start.ensures.front ∙ ap (λ n. take n line) known.len-3.ensures.value in
+    let rest = known.split_at-start.ensures.rest ∙ ap (λ n. drop n line) known.len-3.ensures.value in
+    elim known.if-eq.branch [
+      | inl way ↦
+          let equal : known.split_at-start.result.0.now ≡ word =
+            grind (with_lists, known.eq.ensures.value, way.if-eq.is) in
+          way.value-is
+          ∙ ap Some (equal_clones _ _ way.to_vec.ensures.value ∙ rest)
+          ∙ sym (same_start word line (omega only (known.if-len-len.is, known.len.ensures.value, known.len-2.ensures.value))
+              (sym front ∙ equal))
+      | inr way ↦
+          let differs : ¬ (known.split_at-start.result.0.now ≡ word) =
+            λ equal. grind (with_lists, known.eq.ensures.value, way.if-eq.is, equal) in
+          way.value-is ∙ sym (other_start word line λ equal. differs (front ∙ equal))
+    ]

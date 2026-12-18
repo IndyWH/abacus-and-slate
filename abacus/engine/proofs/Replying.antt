@@ -1,0 +1,49 @@
+-- Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+-- The theorem about the arithmetic: the reply is the one that the spec asks for.
+
+from Prim.Native.Nat use ℕ
+from Rattle.engine.crate.proofs.Fitting use fits_if_it_runs
+from Rattle.engine.crate.proofs.Running use runs_to_value
+from Rattle.engine.crate.proofs.Splitting use all_cut_down, found, spelled
+use Rattle.engine.specs as specs
+from Rattle.engine.specs.Grammar use Reads, Tree
+from Rattle.engine.specs.Machine use outcome, outcome_of, run, split, start
+from Rattle.engine.specs.Meaning use evaluate, show
+from Rattle.engine.types use Nothing, evaluate-Outcome as Outcome, tokens-Token as Token
+from RattleGenerated.Prelude use None, Option, Some
+from std.List use List
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+abbrev pub text_of : Option Outcome → List ℕ
+text_of (Some it) = show it
+text_of None = bytes "Error: cannot read"
+
+pub read_right : (line : List ℕ) (tree : Tree) → Reads line tree → outcome line ≡ Some (evaluate tree)
+read_right line tree (tokens, spells, fits) =
+    ap outcome_of (found line tokens spells) ∙ runs_to_value tokens tree fits
+
+-- So a line that has an outcome reads as some tree.
+pub has_tree : (line : List ℕ) (value : Outcome) → outcome line ≡ Some value → (tree : Tree) × Reads line tree
+has_tree line value = go (split Nothing line) refl
+  where
+    go : (tokens : Option (List Token)) → split Nothing line ≡ tokens → outcome_of tokens ≡ Some value
+        → (tree : Tree) × Reads line tree
+    go (Some all) is e =
+        let (tokens, spells, all_is) = spelled line Nothing all is in
+        let (tree, fits) = fits_if_it_runs tokens value (ap (run start) (sym all_is) ∙ e) in
+        (tree, (tokens, spells, fits))
+    go None is e = absurd (cc only e)
+
+pub is_reply : (line : List ℕ) → specs.IsReply line (text_of (outcome line))
+is_reply line = record {
+  if_it_reads = λ tree reads. ap text_of (read_right line tree reads);
+  if_not = go (outcome line) refl;
+}
+  where
+    go : (it : Option Outcome) → outcome line ≡ it → ((tree : Tree) → ¬ Reads line tree)
+        → text_of it ≡ bytes "Error: cannot read"
+    go None _ _ = refl
+    go (Some value) is none =
+        let (tree, reads) = has_tree line value is in absurd (none tree reads)

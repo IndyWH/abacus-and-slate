@@ -1,0 +1,215 @@
+-- Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+-- The claims, one by one. The first seven are about documents, and the last three are about saving them.
+-- `proofs/Claims.antt` proves each of them.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Text.Utf8 use AreScalars, IsUtf8
+from Rattle.editor_core.specs.Commands use escape, letter_in, respond_to, replies, unescape
+from Rattle.editor_core.specs.Document use
+    Document, State, cell, delete, edit, insert, opened, redo, set_range, undo
+from Rattle.editor_core.specs.Markdown use read, write
+from Rattle.editor_core.specs.SafeSaves use IsReplying, IsSafe
+from Rattle.editor_core.specs.Saving use folder, own_name, temporary
+from Rattle.editor_core.specs.Story use Phase, Story, answers, waits
+from Rattle.editor_core.types use
+    Apply, Bold, Delete, Insert, Italic, NotText, SetMark, document-Cell as Cell, document-Edit as Edit,
+    document-Mark as Mark, document-Marks as Marks, markdown-Problem as Problem
+from RattleDenotation.Platform use Exchange
+from RattleGenerated.Prelude use Err, None, Ok, Option, Some
+from RattleLanguage.Options use any
+from native.Bool use eqb
+from native.List use drop, get_elem?, length, take
+from std.Bool use Bool, false
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌, ◌⊎◌
+from std.Path use ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- 1. Insert puts exactly the text, with the marks, at the position. Nothing else changes.
+
+pub record InsertIsExact (at : ℕ) (marks : Marks) (text : List ℕ) (document : Document) : Type 0 where
+  pub before_it : take at (insert at marks text document) ≡ take at document
+  pub the_text : take (length text) (drop at (insert at marks text document)) ≡ map (cell marks) text
+  pub after_it : drop (at + length text) (insert at marks text document) ≡ drop at document
+
+abbrev pub Claim1 : Type 0
+Claim1 =
+    (at : ℕ) (marks : Marks) (text : List ℕ) (document : Document)
+    → at ≤ length document
+    → InsertIsExact at marks text document
+
+-- ---- 2. Delete removes exactly the range. Nothing else changes.
+
+pub record DeleteIsExact (from to : ℕ) (document : Document) : Type 0 where
+  pub before_it : take from (delete from to document) ≡ take from document
+  pub after_it : drop from (delete from to document) ≡ drop to document
+
+abbrev pub Claim2 : Type 0
+Claim2 = (from to : ℕ) (document : Document) → from ≤ to → to ≤ length document → DeleteIsExact from to document
+
+-- ---- 3. Setting or clearing a mark changes only that mark, only in the range.
+
+abbrev pub mark_of : Mark → Cell → Bool
+mark_of Bold it = it.marks.bold
+mark_of Italic it = it.marks.italic
+
+abbrev pub other_mark_of : Mark → Cell → Bool
+other_mark_of Bold it = it.marks.italic
+other_mark_of Italic it = it.marks.bold
+
+-- How a character in the range comes out.
+pub record OnlyMarked (mark : Mark) (on : Bool) (old new : Cell) : Type 0 where
+  pub same_letter : new.letter ≡ old.letter
+  pub is_set : mark_of mark new ≡ on
+  pub same_other : other_mark_of mark new ≡ other_mark_of mark old
+
+pub record SetIsExact (mark : Mark) (on : Bool) (from to : ℕ) (document : Document) : Type 0 where
+  pub none_added_or_lost : length (set_range mark on from to document) ≡ length document
+  pub same_text :
+      map letter_in (set_range mark on from to document)
+      ≡ map letter_in document
+  pub outside : (i : ℕ)
+      → (i < from) ⊎ (to ≤ i)
+      → get_elem? (set_range mark on from to document) i ≡ get_elem? document i
+  pub in_range : (i : ℕ) (old : Cell)
+      → from ≤ i
+      → i < to
+      → get_elem? document i ≡ Some old
+      → (new : Cell) × (get_elem? (set_range mark on from to document) i ≡ Some new) × OnlyMarked mark on old new
+
+abbrev pub Claim3 : Type 0
+Claim3 =
+    (mark : Mark) (on : Bool) (from to : ℕ) (document : Document)
+    → from ≤ to
+    → to ≤ length document
+    → SetIsExact mark on from to document
+
+-- ---- 4. Undo and redo
+
+pub data Step : Type 0 where
+  edits : Edit → Step
+  undoes : Step
+  redoes : Step
+
+abbrev pub or_same : Option State → State → State
+or_same (Some after) _ = after
+or_same None s = s
+
+-- A step that isn't possible changes nothing.
+abbrev pub after_step : Step → State → State
+after_step (edits it) s = or_same (edit it s) s
+after_step undoes s = or_same (undo s) s
+after_step redoes s = or_same (redo s) s
+
+abbrev pub after_steps : List Step → State → State
+after_steps [] s = s
+after_steps (step ∷ rest) s = after_steps rest (after_step step s)
+
+abbrev pub and_then : Option State → (State → Option State) → Option State
+and_then (Some s) next = next s
+and_then None next = None
+
+abbrev pub times : ℕ → (State → Option State) → State → Option State
+times zero step s = Some s
+times (suc n) step s = and_then (step s) (times n step)
+
+pub record HistoryIsExact (document : Document) (steps : List Step) : Type 0 where
+  -- Here `s` is the state after any steps at all since the document was opened.
+  pub undo_gives_back : (it : Edit) (after : State)
+      → let s = after_steps steps (opened document) in
+      edit it s ≡ Some after
+      → (undone : State) × (undo after ≡ Some undone) × (undone.now ≡ s.now) × (undone.past ≡ s.past)
+        × (redo undone ≡ Some after)
+  pub redo_gives_back : (undone : State)
+      → undo (after_steps steps (opened document)) ≡ Some undone
+      → redo undone ≡ Some (after_steps steps (opened document))
+  pub undo_after_redo : (redone : State)
+      → redo (after_steps steps (opened document)) ≡ Some redone
+      → undo redone ≡ Some (after_steps steps (opened document))
+  -- A new edit clears the redo list.
+  pub edit_clears_redo : (it : Edit) (after : State)
+      → edit it (after_steps steps (opened document)) ≡ Some after
+      → redo after ≡ None
+  -- Undoing all that can be undone gives the document as it was opened, and redoing as often comes all the way back.
+  pub whole_chain :
+      let s = after_steps steps (opened document) in
+      (first : State)
+      × (times (length s.past) undo s ≡ Some first)
+      × (first.now ≡ document)
+      × (undo first ≡ None)
+      × (times (length s.past) redo first ≡ Some s)
+
+abbrev pub Claim4 : Type 0
+Claim4 = (document : Document) (steps : List Step) → HistoryIsExact document steps
+
+-- ---- 5. Outside the document is an error, and changes nothing.
+
+abbrev pub Fits : Edit → Document → Type 0
+Fits (Insert at _ _) document = at ≤ length document
+Fits (Delete from to) document = from ≤ to × to ≤ length document
+Fits (SetMark _ _ from to) document = from ≤ to × to ≤ length document
+
+abbrev pub Claim5 : Type 0
+Claim5 =
+    (it : Edit) (s : State)
+    → (¬ Fits it s.now → respond_to s (Some (Apply it)) ≡ replies s (bytes "error: outside the document"))
+      × (Fits it s.now → (after : State) × (edit it s ≡ Some after)
+        × (respond_to s (Some (Apply it)) ≡ replies after (bytes "ok")))
+
+-- ---- 6. Writing a document as Markdown and reading that gives the same document.
+
+abbrev pub AreCharacters : Document → Type 0
+AreCharacters document = AreScalars (map letter_in document)
+
+abbrev pub Claim6 : Type 0
+Claim6 = (document : Document) → AreCharacters document → read (write document) ≡ Ok document
+
+-- And every document that the program ever holds is made of Unicode characters. So claim 6 covers them all.
+abbrev pub Claim6Applies : Type 0
+Claim6Applies =
+    (calls : List Exchange) (unread : List ℕ) (s : State) → Story calls unread (waits s) → AreCharacters s.now
+
+-- ---- 7. Reading any bytes gives a document or an error. That the program never crashes is part of its guarantee.
+
+abbrev pub Claim7 : Type 0
+Claim7 =
+    (content : List ℕ)
+    → ((document : Document) × (read content ≡ Ok document) × AreCharacters document × IsUtf8 content)
+      ⊎ ((problem : Problem) × (read content ≡ Err problem) × ((problem ≡ NotText → ¬ IsUtf8 content)))
+
+-- ---- Besides: text that goes over the line between window and core comes out the same.
+
+abbrev pub ClaimLines : Type 0
+ClaimLines = (text : List ℕ) → unescape (escape text) ≡ Some text
+
+-- ---- 8. A save never damages a file, whatever goes wrong and wherever it stops.
+--
+-- Take any call that the program ever makes, with all the calls before it. `IsSafe` lists what it can be. Only one
+-- kind touches the old file: the rename, and that comes only after the whole new document is on the disk.
+
+abbrev pub Claim8 : Type 0
+Claim8 =
+    (calls : List Exchange) (unread : List ℕ) (phase : Phase)
+    → Story calls unread phase
+    → (before after : List Exchange) (call : Exchange)
+    → calls ≡ before ++ call ∷ after
+    → IsSafe before call
+
+-- ---- 9. The reply to a save is true. `Ends` lists the three ways in which a save can end.
+
+abbrev pub Claim9 : Type 0
+Claim9 =
+    (calls : List Exchange) (unread : List ℕ) (s : State) (left : List ℕ)
+    → Story calls unread (answers s left)
+    → IsReplying calls unread s left
+
+-- ---- 10. The temporary file is in the same folder as the old one. 47 is a slash, which no letter here is.
+
+pub record InOneFolder (path : List ℕ) (letter : ℕ) : Type 0 where
+  pub splits : folder path ++ own_name path ≡ path
+  pub is_a_name : any (eqb 47) (own_name path) ≡ false
+  pub same_folder : folder (temporary path letter) ≡ folder path
+
+abbrev pub Claim10 : Type 0
+Claim10 = (path : List ℕ) (letter : ℕ) → letter ≢ 47 → InOneFolder path letter

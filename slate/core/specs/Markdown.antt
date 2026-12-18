@@ -1,0 +1,91 @@
+-- Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+-- How a document is written as Markdown, and how Markdown is read.
+--
+-- A run of stars switches marks: `*` switches italic, `**` switches bold, and `***` switches both. A backslash
+-- before a star or a backslash makes it plain text.
+
+from Prim.Native.Nat use suc, ℕ
+from Rattle.core.specs.Text.Char use is_ascii_punctuation
+from Rattle.core.specs.Text.Characters use characters_of
+from Rattle.core.specs.Text.Str use is_utf8
+from Rattle.core.specs.Text.Utf8 use encode_all
+from Rattle.editor_core.specs.Document use Document, cell
+from Rattle.editor_core.types use
+    NotText, TooManyStars, Unclosed, document-Marks as Marks, markdown-Problem as Problem
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+
+-- ---- Characters as bytes, in UTF-8
+
+-- It gives nothing if the bytes aren't valid UTF-8.
+abbrev pub decode : (bytes : List ℕ) → Option (List ℕ)
+decode bytes = cond (is_utf8 bytes) (Some (characters_of bytes)) None
+
+-- ---- Writing
+
+abbrev pub plain : Marks
+plain = record { bold = false; italic = false }
+
+abbrev pub differs : Bool → Bool → Bool
+differs a b = cond a (not b) b
+
+-- The stars between a character with the marks `old` and one with the marks `new`. 42 is a star.
+abbrev pub stars : (old new : Marks) → List ℕ
+stars old new =
+    cond (differs old.bold new.bold) [ 42, 42 ] [] ++ cond (differs old.italic new.italic) [ 42 ] []
+
+-- 92 is a backslash.
+abbrev pub needs_escape : (letter : ℕ) → Bool
+needs_escape letter = eqb letter 42 || eqb letter 92
+
+abbrev pub escaped : (letter : ℕ) → List ℕ
+escaped letter = cond (needs_escape letter) [ 92, letter ] [ letter ]
+
+-- The marks are those of the character before. The text ends with all marks off.
+abbrev pub write_after : Marks → Document → List ℕ
+write_after marks [] = stars marks plain
+write_after marks (it ∷ rest) = stars marks it.marks ++ (escaped it.letter ++ write_after it.marks rest)
+
+abbrev pub write : Document → List ℕ
+write document = encode_all (write_after plain document)
+
+-- ---- Reading
+
+abbrev pub ReadResult : Type 0
+ReadResult = Result Document Problem
+
+abbrev pub before : Document → ReadResult → ReadResult
+before start (Ok rest) = Ok (start ++ rest)
+before start (Err problem) = Err problem
+
+abbrev pub switched : Marks → (stars : ℕ) → Marks
+switched marks stars = record {
+  bold = differs (ltb 1 stars) marks.bold;
+  italic = differs (eqb stars 1 || eqb stars 3) marks.italic;
+}
+
+abbrev pub ends : Marks → ReadResult
+ends marks = cond (marks.bold || marks.italic) (Err Unclosed) (Ok [])
+
+-- `stars` counts the stars just before, and `after_backslash` says that a backslash came just before.
+abbrev pub read_after : Marks → (stars : ℕ) → (after_backslash : Bool) → List ℕ → ReadResult
+read_after marks stars true [] = before [ cell marks 92 ] (ends marks)
+read_after marks stars false [] = ends (switched marks stars)
+-- As in all Markdown, a backslash hides only before punctuation. Before anything else it is a plain backslash.
+read_after marks stars true (letter ∷ rest) =
+    cond (is_ascii_punctuation letter) (before [ cell marks letter ] (read_after marks 0 false rest))
+      (before [ cell marks 92, cell marks letter ] (read_after marks 0 false rest))
+read_after marks stars false (letter ∷ rest) =
+    cond (eqb letter 42) (cond (ltb stars 3) (read_after marks (suc stars) false rest) (Err TooManyStars))
+      (cond (eqb letter 92) (read_after (switched marks stars) 0 true rest)
+        (before [ cell (switched marks stars) letter ] (read_after (switched marks stars) 0 false rest)))
+
+abbrev pub read_letters : Option (List ℕ) → ReadResult
+read_letters (Some letters) = read_after plain 0 false letters
+read_letters None = Err NotText
+
+abbrev pub read : (bytes : List ℕ) → ReadResult
+read bytes = read_letters (decode bytes)

@@ -1,0 +1,59 @@
+-- Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+-- Bytes and characters. `decode` undoes `encode_all`, and gives nothing for bytes that aren't UTF-8.
+
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Lemmas.Text.Characters use characters_back, has_its_characters
+from Rattle.core.specs.Lemmas.Text.Str use test_in, test_out
+from Rattle.core.specs.Lemmas.Text.Utf8 use took_first, utf8_after
+from Rattle.core.specs.Text.Characters use characters_of
+from Rattle.core.specs.Text.Str use is_utf8
+from Rattle.core.specs.Text.Utf8 use AreScalars, IsFirst, IsUtf8, encode_all
+from Rattle.editor_core.specs.Markdown use decode
+from RattleGenerated.Prelude use None, Option, Some
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The first character, and those after it.
+pub splits_first : (text : List ℕ) (c : ℕ) (rest : List ℕ)
+    → IsUtf8 text
+    → IsFirst text c rest
+    → IsUtf8 rest × (characters_of text ≡ c ∷ characters_of rest)
+splits_first text c rest whole first =
+    let (letters, scalars, same) = whole in
+    let (later, are, rest_is, letters_are) =
+      took_first letters c rest scalars (first.0, sym same ∙ first.1) in
+    (utf8_after c rest first whole,
+      ap characters_of same
+        ∙ characters_back letters scalars
+        ∙ letters_are
+        ∙ ap (c ∷◌) (sym (ap characters_of rest_is ∙ characters_back later are)))
+
+pub decodes : (bytes : List ℕ) → IsUtf8 bytes → decode bytes ≡ Some (characters_of bytes)
+decodes bytes valid = ap (λ b. cond b (Some (characters_of bytes)) None) (test_in valid)
+
+pub decodes_nothing : (bytes : List ℕ) → ¬ IsUtf8 bytes → decode bytes ≡ None
+decodes_nothing bytes invalid = go (is_utf8 bytes) refl
+  where
+    go : (b : Bool) → is_utf8 bytes ≡ b → cond b (Some (characters_of bytes)) None ≡ None
+    go true is = absurd (invalid (test_out bytes is))
+    go false _ = refl
+
+pub decode_encode : (letters : List ℕ) → AreScalars letters → decode (encode_all letters) ≡ Some letters
+decode_encode letters scalars =
+    decodes (encode_all letters) (letters, scalars, refl) ∙ ap Some (characters_back letters scalars)
+
+-- What it gives are characters, and the bytes were theirs.
+pub decoded : (bytes letters : List ℕ)
+    → decode bytes ≡ Some letters
+    → AreScalars letters × (bytes ≡ encode_all letters)
+decoded bytes letters found = go (is_utf8 bytes) refl found
+  where
+    go : (b : Bool) → is_utf8 bytes ≡ b → cond b (Some (characters_of bytes)) None ≡ Some letters
+        → AreScalars letters × (bytes ≡ encode_all letters)
+    go false _ nothing = absurd (cc only nothing)
+    go true is some =
+        let same : characters_of bytes ≡ letters = cc only some in
+        let (scalars, its) = has_its_characters bytes (test_out bytes is) in
+        (subst AreScalars same scalars, its ∙ ap encode_all same)

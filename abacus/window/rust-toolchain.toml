@@ -1,0 +1,3 @@
+# The toolchain that building Rattle already installed.
+[toolchain]
+channel = "nightly-2026-08-15"

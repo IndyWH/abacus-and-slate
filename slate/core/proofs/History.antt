@@ -1,0 +1,112 @@
+-- Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+-- A change can be taken back, and made again. So the engine's list of changes stands for a list of documents.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use with_last
+from Rattle.editor_core.specs.Document use Document, State, state
+from Rattle.editor_core.specs.Inside use Holds, IsFuture, IsPast, Turns, put
+from Rattle.editor_core.types use
+    document-Cell as Cell, document-Change as Change, document-Editor as Editor
+from RattleGenerated.Prelude use None, Option, Some
+from native.List use
+    drop, drop-drop, drop_left, get_elem?, length, length-append, length-take_of_le, take,
+    take-append-drop, take_left
+from std.List use List, [], reverse, reverse-append, ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- One change
+
+abbrev pub change : (at : ℕ) (old new : List Cell) → Change
+change at old new = record { at = at; old = old; new = new }
+
+pub putting_turns : (at count : ℕ) (new : List Cell) (document : Document)
+    → at + count ≤ length document
+    → Turns (change at (take count (drop at document)) new) document (put at count new document)
+putting_turns at count new document fits =
+    (take at document, drop (at + count) document, length-take_of_le at document (omega fits),
+      sym (take-append-drop at document)
+        ∙ ap (take at document ++◌)
+            (sym (take-append-drop count (drop at document))
+              ∙ ap (take count (drop at document) ++◌) (drop-drop count at document)),
+      refl)
+
+put_between : (front old new back : Document)
+    → put (length front) (length old) new (front ++ (old ++ back)) ≡ front ++ (new ++ back)
+put_between front old new back =
+    (λ i. take_left front (old ++ back) i
+      ++ (new ++ sym (drop-drop (length old) (length front) (front ++ (old ++ back))) i))
+    ∙ ap (λ it. front ++ (new ++ drop (length old) it)) (drop_left front (old ++ back))
+    ∙ ap (λ it. front ++ (new ++ it)) (drop_left old back)
+
+pub taken_back : (it : Change) (before after : Document)
+    → Turns it before after
+    → put it.at (length it.new) it.old after ≡ before
+taken_back it before after (front, back, at_is, before_is, after_is) =
+    (λ i. put (sym at_is i) (length it.new) it.old (after_is i))
+    ∙ put_between front it.new it.old back
+    ∙ sym before_is
+
+pub made_again : (it : Change) (before after : Document)
+    → Turns it before after
+    → put it.at (length it.old) it.new before ≡ after
+made_again it before after (front, back, at_is, before_is, after_is) =
+    (λ i. put (sym at_is i) (length it.old) it.new (before_is i))
+    ∙ put_between front it.old it.new back
+    ∙ sym after_is
+
+pub new_fits : (it : Change) (before after : Document)
+    → Turns it before after
+    → it.at + length it.new ≤ length after
+new_fits it before after (front, back, at_is, _, after_is) =
+    omega only (at_is, ap length after_is, length-append front (it.new ++ back), length-append it.new back)
+
+pub old_fits : (it : Change) (before after : Document)
+    → Turns it before after
+    → it.at + length it.old ≤ length before
+old_fits it before after (front, back, at_is, before_is, _) =
+    omega only (at_is, ap length before_is, length-append front (it.old ++ back), length-append it.old back)
+
+-- ---- The last of a list of changes
+
+pub last_first : (changes : List Change) (it : Change)
+    → get_elem? changes (length changes - 1) ≡ Some it
+    → reverse changes ≡ it ∷ reverse (take (length changes - 1) changes)
+last_first changes it found =
+    ap reverse (with_last changes (length changes - 1) omega found)
+    ∙ reverse-append (take (length changes - 1) changes) [ it ]
+
+pub one_more : (changes : List Change) (it : Change) → reverse (changes ++ [ it ]) ≡ it ∷ reverse changes
+one_more changes it = reverse-append changes [ it ]
+
+pub none_left : (changes : List Change) → length changes ≡ 0 → reverse changes ≡ []
+none_left [] _ = refl
+none_left (_ ∷ _) is = absurd omega
+
+-- ---- What the lists of changes say
+
+pub past_is_empty : (now : Document) (changes : List Change) (past : List Document)
+    → IsPast now changes past → changes ≡ [] → past ≡ []
+past_is_empty now [] [] _ _ = refl
+past_is_empty now [] (_ ∷ _) it _ = absurd it
+past_is_empty now (_ ∷ _) _ _ is = absurd (cc only is)
+
+pub future_is_empty : (now : Document) (changes : List Change) (future : List Document)
+    → IsFuture now changes future → changes ≡ [] → future ≡ []
+future_is_empty now [] [] _ _ = refl
+future_is_empty now [] (_ ∷ _) it _ = absurd it
+future_is_empty now (_ ∷ _) _ _ is = absurd (cc only is)
+
+pub past_has : (now : Document) (it : Change) (changes : List Change) (past : List Document)
+    → IsPast now (it ∷ changes) past
+    → (before : Document) × (earlier : List Document) × (past ≡ before ∷ earlier)
+      × Turns it before now × IsPast before changes earlier
+past_has now it changes [] holds = absurd holds
+past_has now it changes (before ∷ earlier) (turns, rest) = (before, earlier, refl, turns, rest)
+
+pub future_has : (now : Document) (it : Change) (changes : List Change) (future : List Document)
+    → IsFuture now (it ∷ changes) future
+    → (after : Document) × (later : List Document) × (future ≡ after ∷ later)
+      × Turns it now after × IsFuture after changes later
+future_has now it changes [] holds = absurd holds
+future_has now it changes (after ∷ later) (turns, rest) = (after, later, refl, turns, rest)

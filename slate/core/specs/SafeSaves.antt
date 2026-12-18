@@ -1,0 +1,195 @@
+-- Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+-- What makes a save safe, said of the calls themselves. `Claims.antt` claims it of every run of the program.
+
+from Prim.Native.Nat use ℕ
+from Rattle.editor_core.specs.Commands use respond, saves_file
+from Rattle.editor_core.specs.Document use Document, State
+from Rattle.editor_core.specs.Markdown use write
+from Rattle.editor_core.specs.Saving use
+    close_it, flush, look_at, make_new, open_folder, remove, rename_to, set_rights, temporary, unsure
+from Rattle.editor_core.specs.Story use NoLineFeed, Story, open_to_read, waits
+from Rattle.std.specs.System.Io use Exchange, bytes_written
+from Rattle.std.specs.System.Linux use request
+from RattleDenotation.Platform use SystemRequest
+from RattleGuarantees.Calls use is_named
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleLanguage.Options use any
+from native.List use length
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+from text.TextBytes use bytes
+
+-- Linux did what it was asked.
+abbrev pub Went : Exchange → Type 0
+Went call = (n : ℕ) × (call.result ≡ pos n)
+
+abbrev pub write_to : (file : ℕ) (left : List ℕ) → SystemRequest
+write_to file left = request "write" [ file, length left ] [ left ]
+
+-- ---- One save, from its line on
+
+-- It has looked at the old file, and perhaps found some temporary names taken.
+pub data Tried (path : List ℕ) : (calls : List Exchange) → Type 0 where
+  has_looked : (call : Exchange) → call.request ≡ look_at path → Tried path [ call ]
+  was_taken : (calls : List Exchange) (call : Exchange) (letter : ℕ)
+      → Tried path calls
+      → call.request ≡ make_new (temporary path letter)
+      → call.result ≡ negsuc 16
+      → Tried path (calls ++ [ call ])
+
+-- It has made a new temporary file, and exactly these bytes were written to it. Nothing else was done.
+pub data Fills (path : List ℕ) (letter file : ℕ) : (calls : List Exchange) → (written : List ℕ) → Type 0 where
+  is_made : (calls : List Exchange) (call : Exchange)
+      → Tried path calls
+      → call.request ≡ make_new (temporary path letter)
+      → call.result ≡ pos file
+      → Fills path letter file (calls ++ [ call ]) []
+  has_rights : (calls : List Exchange) (call : Exchange) (rights : ℕ)
+      → Fills path letter file calls []
+      → call.request ≡ set_rights file rights
+      → Fills path letter file (calls ++ [ call ]) []
+  has_more : (calls : List Exchange) (call : Exchange) (written left : List ℕ)
+      → Fills path letter file calls written
+      → call.request ≡ write_to file left
+      → Went call
+      → Fills path letter file (calls ++ [ call ]) (written ++ bytes_written call)
+
+-- The temporary file has exactly the saved document. Linux said that it is all on the disk, and closed it.
+pub record IsWhole (path : List ℕ) (letter file : ℕ) (document : Document) (calls : List Exchange)
+    : Type 0 where
+  pub filling : List Exchange
+  pub flushed : Exchange
+  pub closed : Exchange
+  pub is_filled : Fills path letter file filling (write document)
+  pub flushes : flushed.request ≡ flush file
+  pub is_flushed : Went flushed
+  pub closes : closed.request ≡ close_it file
+  pub is_closed : Went closed
+  pub are_all : calls ≡ (filling ++ [ flushed ]) ++ [ closed ]
+
+-- `its` are the calls since a whole line asked to save the document of `s` under this path.
+pub record Since (calls : List Exchange) (unread : List ℕ) (s : State) (path : List ℕ) (its : List Exchange)
+    : Type 0 where
+  pub earlier : List Exchange
+  pub line : List ℕ
+  pub are_all : calls ≡ earlier ++ its
+  pub is_whole : NoLineFeed line
+  pub asks_to_save : respond s line ≡ saves_file path
+  pub story : Story earlier (line ++ 10 ∷ unread) (waits s)
+
+-- This save made the temporary file itself.
+pub record IsItsOwn (path : List ℕ) (letter : ℕ) (its : List Exchange) : Type 0 where
+  pub file : ℕ
+  pub trying : List Exchange
+  pub making : Exchange
+  pub rest : List Exchange
+  pub are_tried : Tried path trying
+  pub makes : making.request ≡ make_new (temporary path letter)
+  pub is_made : making.result ≡ pos file
+  pub are_all : its ≡ trying ++ making ∷ rest
+
+-- ---- 8. Every call that the program makes is one of these.
+
+pub data IsSafe (before : List Exchange) (call : Exchange) : Type 0 where
+  -- These change no file.
+  reads : (file size : ℕ)
+      → call.request.name ≡ "read" → call.request.arguments ≡ [ file, size ] → IsSafe before call
+  opens : (path : List ℕ) → call.request ≡ open_to_read path → IsSafe before call
+  looks : (path : List ℕ) → call.request ≡ look_at path → IsSafe before call
+  opens_folder : (path : List ℕ) → call.request ≡ open_folder path → IsSafe before call
+  flushes : (file : ℕ) → call.request ≡ flush file → IsSafe before call
+  closes : (file : ℕ) → call.request ≡ close_it file → IsSafe before call
+  -- It gives a reply, on its output.
+  replies : (left : List ℕ) → call.request ≡ write_to 1 left → IsSafe before call
+  -- It makes a new file. If there is one of this name, Linux refuses.
+  makes : (path : List ℕ) (letter : ℕ) → call.request ≡ make_new (temporary path letter) → IsSafe before call
+  -- It writes to a temporary file that this save made, or sets that file's rights.
+  fills : (unread : List ℕ) (s : State) (path : List ℕ) (letter file : ℕ) (its : List Exchange) (written : List ℕ)
+      → Since before unread s path its
+      → Fills path letter file its written
+      → ((rights : ℕ) × (call.request ≡ set_rights file rights))
+        ⊎ ((left : List ℕ) × (call.request ≡ write_to file left))
+      → IsSafe before call
+  -- It removes a temporary file that this save made.
+  removes : (unread : List ℕ) (s : State) (path : List ℕ) (letter : ℕ) (its : List Exchange)
+      → Since before unread s path its
+      → IsItsOwn path letter its
+      → call.request ≡ remove (temporary path letter)
+      → IsSafe before call
+  -- It puts the temporary file in the old one's place. The whole new document is on the disk by then.
+  replaces : (unread : List ℕ) (s : State) (path : List ℕ) (letter file : ℕ) (its : List Exchange)
+      → Since before unread s path its
+      → IsWhole path letter file s.now its
+      → call.request ≡ rename_to (temporary path letter) path
+      → IsSafe before call
+
+-- ---- 9. The reply says how a save ended.
+
+-- It renamed a file, and Linux did so.
+abbrev pub is_positive : ℤ → Bool
+is_positive (pos _) = true
+is_positive (negsuc _) = false
+
+abbrev pub has_replaced : Exchange → Bool
+has_replaced call = is_named "rename" call.request.name && is_positive call.result
+
+-- The folder is safely on the disk too, so the new file is there even after a power cut.
+pub record IsSettled (path : List ℕ) (calls : List Exchange) : Type 0 where
+  pub folder : ℕ
+  pub opened : Exchange
+  pub flushed : Exchange
+  pub closed : Exchange
+  pub opens : opened.request ≡ open_folder path
+  pub is_open : opened.result ≡ pos folder
+  pub flushes : flushed.request ≡ flush folder
+  pub is_flushed : Went flushed
+  pub closes : closed.request ≡ close_it folder
+  pub are_all : calls ≡ [ opened, flushed, closed ]
+
+pub data Ends (path : List ℕ) (document : Document) : (its : List Exchange) → (reply : List ℕ) → Type 0 where
+  -- "ok" means that the whole document is in the old file's place, and safely on the disk.
+  is_saved : (whole settling : List Exchange) (call : Exchange) (letter file : ℕ)
+      → IsWhole path letter file document whole
+      → call.request ≡ rename_to (temporary path letter) path
+      → Went call
+      → IsSettled path settling
+      → Ends path document ((whole ++ [ call ]) ++ settling) (bytes "ok")
+  -- The whole document is in the old file's place, but the folder could not be flushed. The reply says so.
+  is_unsure : (whole settling : List Exchange) (call : Exchange) (letter file : ℕ)
+      → IsWhole path letter file document whole
+      → call.request ≡ rename_to (temporary path letter) path
+      → Went call
+      → Ends path document ((whole ++ [ call ]) ++ settling) unsure
+  -- Otherwise the reply is an error, and nothing has taken the old file's place.
+  has_failed : (its : List Exchange) (why : List ℕ)
+      → any has_replaced its ≡ false
+      → Ends path document its (bytes "error: " ++ why)
+
+-- The program has printed this much of a reply.
+pub data Printed : (calls : List Exchange) → (said : List ℕ) → Type 0 where
+  nothing_yet : Printed [] []
+  some_more : (calls : List Exchange) (call : Exchange) (said left : List ℕ)
+      → Printed calls said
+      → call.request ≡ write_to 1 left
+      → Went call
+      → Printed (calls ++ [ call ]) (said ++ bytes_written call)
+
+-- The program is giving this reply, and `left` is what it still has to print. If the line asked for a save, then
+-- the calls between the line and the reply ended as the reply says. The document is the same as before.
+pub record IsReplying (calls : List Exchange) (unread : List ℕ) (s : State) (left : List ℕ) : Type 0 where
+  pub earlier : List Exchange
+  pub its : List Exchange
+  pub printing : List Exchange
+  pub reply : List ℕ
+  pub said : List ℕ
+  pub line : List ℕ
+  pub old : State
+  pub are_all : calls ≡ (earlier ++ its) ++ printing
+  pub is_whole : NoLineFeed line
+  pub story : Story earlier (line ++ 10 ∷ unread) (waits old)
+  pub is_printed : Printed printing said
+  pub is_reply : said ++ left ≡ reply ++ [ 10 ]
+  pub ends : (path : List ℕ) → respond old line ≡ saves_file path → Ends path old.now its reply × (s ≡ old)

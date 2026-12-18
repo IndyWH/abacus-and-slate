@@ -1,0 +1,16 @@
+[package]
+name = "slate"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[workspace]
+
+[dependencies]
+eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "system_fonts", "wayland", "x11"] }
+rfd = { version = "0.17.2", default-features = false, features = ["xdg-portal"] }
+
+[dev-dependencies]
+egui_system_font_provider = "0.38.1"
+egui_kittest = { version = "0.38.1", features = ["eframe", "wgpu"] }

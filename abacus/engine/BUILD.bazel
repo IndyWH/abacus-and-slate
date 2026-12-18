@@ -1,0 +1,8 @@
+# Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "engine",
+    o3 = True,
+    deps = ["@rattle//library/std"],
+)

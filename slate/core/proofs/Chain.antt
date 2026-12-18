@@ -1,0 +1,121 @@
+-- Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+-- Claim 4: undo and redo give back exactly what was there, all the way to the opened document.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.editor_core.specs.Claims use
+    Claim4, Step, after_step, after_steps, and_then, edits, or_same, redoes, times, undoes
+from Rattle.editor_core.specs.Document use
+    Document, State, edit, edited, is_inside, opened, redo, redo_in, state, undo, undo_in
+from Rattle.editor_core.types use document-Edit as Edit
+from RattleGenerated.Prelude use None, Option, Some
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+some_is : {A : Type 0} {a b : A} → Some a ≡ Some b → a ≡ b
+some_is is = cc only is
+
+-- What an edit that worked gave.
+edit_gave : (it : Edit) (s after : State)
+    → edit it s ≡ Some after → state (s.now ∷ s.past) (edited it s.now) [] ≡ after
+edit_gave it s after = go (is_inside it s.now)
+  where
+    go : (b : Bool) → cond b (Some (state (s.now ∷ s.past) (edited it s.now) [])) None ≡ Some after
+        → state (s.now ∷ s.past) (edited it s.now) [] ≡ after
+    go true is = some_is is
+    go false is = absurd (cc only is)
+
+redo_back : (past : List Document) (now : Document) (future : List Document) (undone : State)
+    → undo_in past now future ≡ Some undone → redo undone ≡ Some (state past now future)
+redo_back [] now future undone is = absurd (cc only is)
+redo_back (before ∷ past) now future undone is = ap redo (sym (some_is is))
+
+undo_back : (past : List Document) (now : Document) (future : List Document) (redone : State)
+    → redo_in past now future ≡ Some redone → undo redone ≡ Some (state past now future)
+undo_back past now [] redone is = absurd (cc only is)
+undo_back past now (after ∷ future) redone is = ap undo (sym (some_is is))
+
+-- ---- The whole chain
+
+-- The document at the far end of undo.
+abbrev oldest : List Document → Document → Document
+oldest [] now = now
+oldest (before ∷ past) now = oldest past before
+
+mod _ (document : Document) where
+  mod _ (past : List Document) (now : Document) (future : List Document) (is : oldest past now ≡ document) where
+    edit_keeps : (b : Bool) (new : Document)
+        → let s = state past now future in
+        let after = or_same (cond b (Some (state (now ∷ past) new [])) None) s in
+        oldest after.past after.now ≡ document
+    edit_keeps true new = is
+    edit_keeps false new = is
+
+  undo_keeps : (past : List Document) (now : Document) (future : List Document)
+      → oldest past now ≡ document
+      → let after = or_same (undo_in past now future) (state past now future) in
+      oldest after.past after.now ≡ document
+  undo_keeps [] now future is = is
+  undo_keeps (before ∷ past) now future is = is
+
+  redo_keeps : (past : List Document) (now : Document) (future : List Document)
+      → oldest past now ≡ document
+      → let after = or_same (redo_in past now future) (state past now future) in
+      oldest after.past after.now ≡ document
+  redo_keeps past now [] is = is
+  redo_keeps past now (after ∷ future) is = is
+
+  keeps : (step : Step) (s : State)
+      → oldest s.past s.now ≡ document → oldest (after_step step s).past (after_step step s).now ≡ document
+  keeps (edits it) s is = edit_keeps s.past s.now s.future is (is_inside it s.now) (edited it s.now)
+  keeps undoes s is = undo_keeps s.past s.now s.future is
+  keeps redoes s is = redo_keeps s.past s.now s.future is
+
+  keep : (steps : List Step) (s : State)
+      → oldest s.past s.now ≡ document → oldest (after_steps steps s).past (after_steps steps s).now ≡ document
+  keep [] s is = is
+  keep (step ∷ rest) s is = keep rest (after_step step s) (keeps step s is)
+
+times_last : (n : ℕ) (step : State → Option State) (s : State)
+    → times (suc n) step s ≡ and_then (times n step s) step
+times_last zero step s = go (step s)
+  where
+    go : (next : Option State) → and_then next (times zero step) ≡ next
+    go (Some _) = refl
+    go None = refl
+times_last (suc n) step s = go (step s) λ next. times_last n step next
+  where
+    go : (next : Option State)
+        → ((t : State) → times (suc n) step t ≡ and_then (times n step t) step)
+        → and_then next (times (suc n) step) ≡ and_then (and_then next (times n step)) step
+    go (Some t) each = each t
+    go None _ = refl
+
+whole : (past : List Document) (now : Document) (future : List Document)
+    → (first : State)
+    × (times (length past) undo (state past now future) ≡ Some first)
+    × (first.now ≡ oldest past now)
+    × (undo first ≡ None)
+    × (times (length past) redo first ≡ Some (state past now future))
+whole [] now future = (state [] now future, refl, refl, refl, refl)
+whole (before ∷ past) now future =
+    let (first, down, is_oldest, at_end, up) = whole past before (now ∷ future) in
+    (first, down, is_oldest, at_end,
+      times_last (length past) redo first ∙ ap (λ it. and_then it redo) up)
+
+pub claim4 : Claim4
+claim4 document steps =
+    let s = after_steps steps (opened document) in
+    record {
+      undo_gives_back = λ it after is.
+          let gave = edit_gave it s after is in
+          (state s.past s.now (edited it s.now ∷ []), ap undo (sym gave), refl, refl, ap Some gave);
+      redo_gives_back = λ undone is. redo_back s.past s.now s.future undone is;
+      undo_after_redo = λ redone is. undo_back s.past s.now s.future redone is;
+      edit_clears_redo = λ it after is. ap redo (sym (edit_gave it s after is));
+      whole_chain =
+          let (first, down, is_oldest, at_end, up) = whole s.past s.now s.future in
+          (first, down, is_oldest ∙ keep document steps (opened document) refl, at_end, up);
+    }

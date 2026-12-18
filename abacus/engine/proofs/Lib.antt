@@ -1,0 +1,136 @@
+-- Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+-- About the spec alone
+pub mod Splitting
+pub mod Running
+pub mod Fitting
+pub mod Replying
+pub mod Plain
+
+-- About system calls
+pub mod Calls
+
+mod Guarantee
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌-◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_appends, equal_clones
+from Rattle.engine.crate.needs use
+    evaluate-operator-returns-in-Close-goal, main-returns-goal, print-loop-bytes-preserved-goal,
+    print-write-written-always-goal, read_line-loop-is_whole-preserved-goal,
+    read_line-read-count-always-goal, read_line-returns-then-count-eq0-goal, reply-reply-returns-goal
+from Rattle.engine.crate.proofs.Calls use has_read, has_written, reading_works, writing_works
+from Rattle.engine.crate.proofs.Replying use is_reply, text_of
+use Rattle.engine.specs as specs
+from Rattle.engine.specs.Machine use last_of, leave, outcome
+from Rattle.engine.types use evaluate-Level as Level
+from Rattle.std.specs.Lemmas.Claims use only_own
+from Rattle.std.specs.Lemmas.Io use or_true
+from Rattle.std.specs.System.Io use bytes_in
+from RattleLanguage.Options use any
+from RattleStatements.Proofs.OwnCalls use own_steps
+from RattleGenerated.Prelude use None, Option, Some
+from native.List use get_elem?, length, take
+from std.Bool use Bool, false, true, ◌||◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+-- `pop` takes the last level.
+popped : (outer : List Level) (level : Level)
+    → get_elem? outer (length outer - 1) ≡ Some level
+    → last_of outer ≡ Some (take (length outer - 1) outer, level)
+popped [] level is = absurd (grind only is)
+popped (only_one ∷ []) level is = let same : only_one ≡ level = grind only is in ap (λ l. Some ([], l)) same
+popped (first ∷ second ∷ rest) level is =
+    rw (popped (second ∷ rest) level (grind only is)) grind
+
+none_left : (outer : List Level) → length outer ≡ 0 → last_of outer ≡ None
+none_left [] _ = refl
+none_left (_ ∷ _) is = absurd omega
+
+pub evaluate-operator-returns-in-Close {𝓁} : evaluate-operator-returns-in-Close-goal {𝓁}
+evaluate-operator-returns-in-Close known =
+    elim known.match-pop.branch [
+      | inl way ↦
+          rw (known.in-Close.is, way.value-is, way.close.ensures.value, known.pop.ensures.rest,
+              popped known.args.outer way.in-Some.field-0 (sym known.pop.ensures.last ∙ way.in-Some.is))
+            refl
+      | inr way ↦
+          rw (known.in-Close.is, way.value-is,
+              none_left known.args.outer (known.pop.ensures.some way.in-None.is))
+            refl
+    ]
+
+pub reply-reply-returns {𝓁} : reply-reply-returns-goal {𝓁}
+reply-reply-returns known =
+    let line = known.args.line.now in
+    let is_text : text_of (outcome line) ≡ known.match-outcome.value =
+      elim known.match-outcome.branch [
+        | inl way ↦ ap text_of (sym known.outcome.ensures.value ∙ way.in-Some.is) ∙ sym way.show.ensures.value ∙ sym way.value-is
+        | inr way ↦ ap text_of (sym known.outcome.ensures.value ∙ way.in-None.is) ∙ sym (equal_clones (bytes "Error: cannot read") _ way.from.ensures.value) ∙ sym way.value-is
+      ] in
+    subst (specs.IsReply line) is_text (is_reply line)
+
+-- ---- Input and output
+
+pub read_line-read-count-always {𝓁} : read_line-read-count-always-goal {𝓁}
+read_line-read-count-always known = own_steps λ _. reading_works _ _ known.loop-is_whole.invariant.0
+
+pub print-write-written-always {𝓁} : print-write-written-always-goal {𝓁}
+print-write-written-always known = own_steps λ _. writing_works _ _ known.loop-bytes.invariant
+
+pub print-loop-bytes-preserved {𝓁} : print-loop-bytes-preserved-goal {𝓁}
+print-loop-bytes-preserved known =
+    let (it, is_result) = known.write-written.ensures.io in
+    subst (specs.Left known.write-written.io) (sym known.split_at-bytes.ensures.rest)
+      (has_written _ _ known.loop-bytes.invariant it known.write-written.result _ is_result
+        known.in_ok-written.is)
+
+pub main-returns {𝓁} : main-returns-goal {𝓁}
+main-returns known _ ends =
+    rw (only_own ends) (elim known.match-run.branch [
+      | inl way ↦ record { plain = tt; io = inl (way.value-is, rw way.in-Ok.is at known.run.ensures.io) }
+      | inr way ↦ record { plain = tt; io = inr (way.value-is, rw way.in-Err.is at known.run.ensures.io) }
+    ])
+
+pub read_line-returns-then-count-eq0 {𝓁} : read_line-returns-then-count-eq0-goal {𝓁}
+read_line-returns-then-count-eq0 known =
+    let (it, starts, is_result) = known.read-count.ensures.io in
+    let (so_far, is_text, _) = known.loop-is_whole.invariant in
+    let (reading, text_is, ended) =
+      has_read _ _ so_far it known.read-count.result known.borrow-read.new known.loop-is_whole.text _ is_text starts
+        is_result known.in_ok-count.is in
+    let text : bytes_in 0 known.read-count.io ≡ known.borrow-extend_from_slice.new =
+      text_is ∙ sym (equal_appends known.extend_from_slice.ensures.value
+          ∙ ap (known.loop-is_whole.text ++◌) known.split_at.ensures.front) in
+    let seen : known.deref.result.now ≡ bytes_in 0 known.read-count.io =
+      known.deref.ensures.value ∙ sym text in
+    let line = known.cut-line.ensures.value in
+    let whole : specs.has_line_feed (bytes_in 0 known.read-count.io) || any specs.is_end known.read-count.io ≡ true =
+      elim known.after-if-is_whole-2.branch [
+        | inl way ↦
+            ap (◌|| any specs.is_end known.read-count.io)
+              (ap specs.has_line_feed (sym seen) ∙ sym line.1 ∙ way.if-is_whole.is)
+        | inr way ↦
+            ap (specs.has_line_feed (bytes_in 0 known.read-count.io) ||◌) (ended way.if-count-eq0.is) ∙ or_true _
+      ] in
+    record { plain = tt; io = (reading, (line.0 ∙ ap specs.first_line seen, whole)) }
+
+pub read_line-loop-is_whole-preserved {𝓁} : read_line-loop-is_whole-preserved-goal {𝓁}
+read_line-loop-is_whole-preserved known =
+    let (it, starts, is_result) = known.read-count.ensures.io in
+    let (so_far, is_text, _) = known.loop-is_whole.invariant in
+    let (reading, text_is, _) =
+      has_read _ _ so_far it known.read-count.result known.borrow-read.new known.loop-is_whole.text _ is_text starts
+        is_result known.in_ok-count.is in
+    let text : bytes_in 0 known.read-count.io ≡ known.borrow-extend_from_slice.new =
+      text_is ∙ sym (equal_appends known.extend_from_slice.ensures.value
+          ∙ ap (known.loop-is_whole.text ++◌) known.split_at.ensures.front) in
+    (reading, text, known.read-count.ensures.plain.same_length ∙ known.loop-is_whole.invariant.2)

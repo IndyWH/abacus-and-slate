@@ -1,0 +1,214 @@
+-- Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+-- The answers for the functions of `Editor`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Editing ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_appends
+from Rattle.editor_core.crate.needs use
+    document-impl-Editor-edit-returns-goal, document-impl-Editor-redo-put-requires-goal,
+    document-impl-Editor-redo-returns-goal,
+    document-impl-Editor-replace-returns-goal, document-impl-Editor-undo-put-requires-goal,
+    document-impl-Editor-undo-returns-goal, document-put-returns-clause-new-goal,
+    document-put-returns-clause-old-goal
+from Rattle.editor_core.crate.proofs.History use
+    change, future_has, last_first, made_again, new_fits, old_fits, one_more, past_has, putting_turns,
+    taken_back
+use Rattle.editor_core.specs.Document as document
+from Rattle.editor_core.specs.Document use Document, State, edited, is_inside, is_range, set_cell
+from Rattle.editor_core.types use Delete, Insert, SetMark
+from Rattle.editor_core.types use
+    document-Cell as Cell, document-Edit as Edit, document-Editor as Editor, document-Mark as Mark
+from RattleGenerated.Prelude use None, Some
+from Rattle.editor_core.specs.Inside use Holds, IsFuture, IsPast, MovedTo, Turns, put
+from native.List use drop, drop-take, length, take, take-take
+from std.Bool use Bool, cond, true
+from std.List use List, [], append_assoc, map, reverse, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+shorter : (a b : ℕ) (cells : Document) → take a (take (a + b) cells) ≡ take a cells
+shorter a b cells = take-take a (a + b) cells ∙ ap (λ n. take n cells) grind
+
+pub document-put-returns-clause-new {𝓁} : document-put-returns-clause-new-goal {𝓁}
+document-put-returns-clause-new known =
+    let at = known.args.at in
+    let count = known.args.count in
+    let whole = known.args.cells.old in
+    let start : known.borrow-split_off-2.new ≡ take at whole =
+      known.split_off-old.ensures.front ∙ ap (take at) known.split_off-back.ensures.front ∙ shorter at count whole in
+    known.append.ensures.elements
+    ∙ (λ i. equal_appends known.extend_from_slice.ensures.value i ++ known.split_off-back.ensures.rest i)
+    ∙ append_assoc known.borrow-split_off-2.new known.args.new.now (drop (at + count) whole)
+    ∙ ap (◌++ (known.args.new.now ++ drop (at + count) whole)) start
+
+pub document-put-returns-clause-old {𝓁} : document-put-returns-clause-old-goal {𝓁}
+document-put-returns-clause-old known =
+    let at = known.args.at in
+    let count = known.args.count in
+    let whole = known.args.cells.old in
+    known.split_off-old.ensures.rest
+    ∙ ap (drop at) known.split_off-back.ensures.front
+    ∙ drop-take at (at + count) whole
+    ∙ ap (λ n. take n (drop at whole)) omega
+
+pub document-impl-Editor-undo-put-requires {𝓁} : document-impl-Editor-undo-put-requires-goal {𝓁}
+document-impl-Editor-undo-put-requires known =
+    let (s, holds) = known.requires.sound in
+    let it = known.in-Some.field-0 in
+    let changes = last_first known.args.self.old.done it (sym known.pop-change.ensures.last ∙ known.in-Some.is) in
+    let (before, _, _, turns, _) =
+      past_has s.now it _ s.past (subst (λ them. IsPast s.now them s.past) changes holds.past) in
+    grind only (new_fits it before s.now turns, ap length holds.now, known.len.ensures.value)
+
+pub document-impl-Editor-redo-put-requires {𝓁} : document-impl-Editor-redo-put-requires-goal {𝓁}
+document-impl-Editor-redo-put-requires known =
+    let (s, holds) = known.requires.sound in
+    let it = known.in-Some.field-0 in
+    let changes = last_first known.args.self.old.undone it (sym known.pop-change.ensures.last ∙ known.in-Some.is) in
+    let (after, _, _, turns, _) =
+      future_has s.now it _ s.future (subst (λ them. IsFuture s.now them s.future) changes holds.future) in
+    grind only (old_fits it s.now after turns, ap length holds.now, known.len.ensures.value)
+
+pub document-impl-Editor-replace-returns {𝓁} : document-impl-Editor-replace-returns-goal {𝓁}
+document-impl-Editor-replace-returns known s holds =
+    let at = known.args.at in
+    let count = known.args.count in
+    let cells = known.args.self.old.cells in
+    let it = change at known.put-old.result known.args.new in
+    let is_new : known.borrow-put.new ≡ put at count known.args.new s.now =
+      known.put-old.ensures.new
+      ∙ λ i. put at count (known.deref.ensures.value i) (holds.now i) in
+    let old_is : known.put-old.result ≡ take count (drop at s.now) =
+      known.put-old.ensures.old ∙ ap (λ them. take count (drop at them)) holds.now in
+    let fits : at + count ≤ length s.now = omega only (known.requires, ap length holds.now) in
+    let turns : Turns it s.now (put at count known.args.new s.now) =
+      subst (λ old. Turns (change at old known.args.new) s.now (put at count known.args.new s.now)) (sym old_is)
+        (putting_turns at count known.args.new s.now fits) in
+    let done_is : reverse known.borrow-push.new ≡ it ∷ reverse known.args.self.old.done =
+      ap reverse known.push.ensures.value ∙ one_more known.args.self.old.done it in
+    let undone_is : reverse known.borrow-clear.new ≡ [] = ap reverse known.clear.ensures.empties in
+    let after = put at count known.args.new s.now in
+    subst (λ editor. Holds editor (document.state (s.now ∷ s.past) after [])) (sym known.end-self) (record {
+      now = is_new;
+      past = subst (λ them. IsPast after them (s.now ∷ s.past)) (sym done_is) (turns, holds.past);
+      future = subst (λ them. IsFuture after them []) (sym undone_is) tt;
+    })
+
+pub document-impl-Editor-undo-returns {𝓁} : document-impl-Editor-undo-returns-goal {𝓁}
+document-impl-Editor-undo-returns known s holds =
+    let it = known.in-Some.field-0 in
+    let changes = last_first known.args.self.old.done it (sym known.pop-change.ensures.last ∙ known.in-Some.is) in
+    let (before, earlier, past_is, turns, rest) =
+      past_has s.now it _ s.past (subst (λ them. IsPast s.now them s.past) changes holds.past) in
+    let cells_are : known.borrow-put.new ≡ before =
+      known.put.ensures.new
+      ∙ (λ i. put it.at (known.len.ensures.value i) (known.deref.ensures.value i) (holds.now i))
+      ∙ taken_back it before s.now turns in
+    let undone_is = ap reverse known.push.ensures.value ∙ one_more known.args.self.old.undone it in
+    subst (λ past. MovedTo (document.undo_in past s.now s.future) s known.args.self.new true) (sym past_is)
+      (refl, subst (λ editor. Holds editor (document.state earlier before (s.now ∷ s.future))) (sym known.end-self) (record {
+        now = cells_are;
+        past = subst (λ them. IsPast before (reverse them) earlier) (sym known.pop-change.ensures.rest) rest;
+        future = subst (λ them. IsFuture before them (s.now ∷ s.future)) (sym undone_is) (turns, holds.future);
+      }))
+
+pub document-impl-Editor-redo-returns {𝓁} : document-impl-Editor-redo-returns-goal {𝓁}
+document-impl-Editor-redo-returns known s holds =
+    let it = known.in-Some.field-0 in
+    let changes = last_first known.args.self.old.undone it (sym known.pop-change.ensures.last ∙ known.in-Some.is) in
+    let (after, later, future_is, turns, rest) =
+      future_has s.now it _ s.future (subst (λ them. IsFuture s.now them s.future) changes holds.future) in
+    let cells_are : known.borrow-put.new ≡ after =
+      known.put.ensures.new
+      ∙ (λ i. put it.at (known.len.ensures.value i) (known.deref.ensures.value i) (holds.now i))
+      ∙ made_again it s.now after turns in
+    let done_is = ap reverse known.push.ensures.value ∙ one_more known.args.self.old.done it in
+    subst (λ future. MovedTo (document.redo_in s.past s.now future) s known.args.self.new true) (sym future_is)
+      (refl, subst (λ editor. Holds editor (document.state (s.now ∷ s.past) after later)) (sym known.end-self) (record {
+        now = cells_are;
+        past = subst (λ them. IsPast after them (s.now ∷ s.past)) (sym done_is) (turns, holds.past);
+        future = subst (λ them. IsFuture after (reverse them) later) (sym known.pop-change.ensures.rest) rest;
+      }))
+
+-- An edit that is inside the document, done by `replace`.
+accepted : (it : Edit) (s : State) (new : Editor) (cells : Document)
+    → is_inside it s.now ≡ true
+    → cells ≡ edited it s.now
+    → Holds new (document.state (s.now ∷ s.past) cells [])
+    → MovedTo (document.edit it s) s new true
+accepted it s new cells inside is holds =
+    subst (λ (b : Bool). MovedTo (cond b (Some (document.state (s.now ∷ s.past) (edited it s.now) [])) None) s new true)
+      (sym inside)
+      (refl, subst (λ them. Holds new (document.state (s.now ∷ s.past) them [])) is holds)
+
+ranged : (from to : ℕ) (now cells : Document) (len : ℕ)
+    → len ≡ length cells → cells ≡ now → from ≤ to → to ≤ len → is_range from to now ≡ true
+ranged from to now cells len is same up fits =
+    let within : to ≤ length now = omega only (is, ap length same, fits) in grind only (up, within)
+
+deleting : (from to : ℕ) (new : List Cell) (now : Document)
+    → from ≤ to → new ≡ [] → put from (to - from) new now ≡ document.delete from to now
+deleting from to new now up is =
+    ap (λ it. take from now ++ (it ++ drop (from + (to - from)) now)) is
+    ∙ ap (λ n. take from now ++ drop n now) (omega only up)
+
+setting : (mark : Mark) (on : Bool) (from to : ℕ) (now : Document)
+    → from ≤ to
+    → put from (to - from) (map (set_cell mark on) (drop from (take to now))) now ≡ document.set_range mark on from to now
+setting mark on from to now up =
+    λ i. take from now ++ (map (set_cell mark on) (drop-take from to now i) ++ drop (to_end i) now)
+  where
+    to_end : from + (to - from) ≡ to
+    to_end = omega only up
+
+pub document-impl-Editor-edit-returns {𝓁} : document-impl-Editor-edit-returns-goal {𝓁}
+document-impl-Editor-edit-returns known s holds =
+    let new = known.args.self.new in
+    let len = known.len-len.result in
+    let cells = known.args.self.old.cells in
+    let finish : (it : Edit) → known.args.edit ≡ it → MovedTo (document.edit it s) s new true
+        → MovedTo (document.edit known.args.edit s) s new true =
+      λ it is moved. subst (λ e. MovedTo (document.edit e s) s new true) (sym is) moved in
+    elim known.match-edit.branch [
+      | inl way ↦
+          let at = way.in-Insert.field-0 in
+          let fits : at ≤ length s.now =
+            omega only (way.if-at-len.is, known.len-len.ensures.value, ap length holds.now) in
+          finish _ way.in-Insert.is
+            (accepted (Insert at way.in-Insert.field-1 way.in-Insert.field-2) s new _ (grind only fits)
+              ((λ i. put at 0 (way.with_marks.ensures.value i) s.now)
+                ∙ (λ i. take at s.now
+                  ++ (map (document.cell way.in-Insert.field-1) (way.deref.ensures.value i) ++ drop (at + 0) s.now))
+                ∙ ap (λ n. take at s.now
+                  ++ (map (document.cell way.in-Insert.field-1) way.in-Insert.field-2 ++ drop n s.now)) omega)
+              (way.replace.ensures.value s holds))
+      | inr (inl way) ↦
+          let from = way.in-Delete.field-0 in
+          let to = way.in-Delete.field-1 in
+          finish _ way.in-Delete.is
+            (accepted (Delete from to) s new _
+              (ranged from to s.now cells len known.len-len.ensures.value holds.now way.if-from-to.is way.if-to-len.is)
+              (deleting from to _ s.now way.if-from-to.is way.new.ensures.value)
+              (way.replace-in-Delete.ensures.value s holds))
+      | inr (inr way) ↦
+          let mark = way.in-SetMark.field-0 in
+          let on = way.in-SetMark.field-1 in
+          let from = way.in-SetMark.field-2 in
+          let to = way.in-SetMark.field-3 in
+          let chosen : way.set-new.result ≡ map (set_cell mark on) (drop from (take to s.now)) =
+            way.set-new.ensures.value
+            ∙ ap (map (set_cell mark on)) (way.split_at-in-SetMark.ensures.rest
+              ∙ ap (drop from) (way.split_at.ensures.front
+                ∙ ap (take to) (way.deref-in-SetMark.ensures.value ∙ holds.now))) in
+          finish _ way.in-SetMark.is
+            (accepted (SetMark mark on from to) s new _
+              (ranged from to s.now cells len known.len-len.ensures.value holds.now way.if-from-to-in-SetMark.is
+                way.if-to-len-else-from-to.is)
+              (ap (λ it. put from (to - from) it s.now) chosen
+                ∙ setting mark on from to s.now way.if-from-to-in-SetMark.is)
+              (way.replace-in-SetMark.ensures.value s holds))
+    ]

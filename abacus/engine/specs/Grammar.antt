@@ -1,0 +1,95 @@
+-- Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+-- Which lines can be read, and as what.
+
+from Prim.Native.Nat use ℕ, ◌≤◌
+from Rattle.core.specs.Numbers.Decimal use IsNumeral
+from Rattle.engine.types use
+    Close, Minus, Number, Open, Plus, Rem, Slash, Star, evaluate-Op as Op, tokens-Token as Token
+from Rattle.engine.types use Add, Divide, Multiply, Remainder, Subtract
+from RattleIntegers.Integer use neg_ℤ, pos, ℤ
+from std.List use List, [], ◌++◌, ◌∷◌
+
+-- ---- From bytes to tokens
+
+abbrev pub IsDigit : ℕ → Type 0
+IsDigit byte = 48 ≤ byte × byte ≤ 57
+
+abbrev pub StartsWithDigit : List ℕ → Type 0
+StartsWithDigit [] = ⊥
+StartsWithDigit (byte ∷ _) = IsDigit byte
+
+pub data IsSymbol : (byte : ℕ) → Token → Type 0 where
+  plus : IsSymbol 43 Plus  -- +
+  minus : IsSymbol 45 Minus  -- -
+  star : IsSymbol 42 Star  -- *
+  slash : IsSymbol 47 Slash  -- /
+  open_bracket : IsSymbol 40 Open  -- (
+  close_bracket : IsSymbol 41 Close  -- )
+
+-- The text is these tokens, with any number of spaces around each. A number is a whole run of digits.
+pub data Spells : (text : List ℕ) → List Token → Type 0 where
+  nothing : Spells [] []
+  space : (text : List ℕ) (tokens : List Token) → Spells text tokens → Spells (32 ∷ text) tokens
+  symbol : (byte : ℕ) (token : Token) (text : List ℕ) (tokens : List Token)
+      → IsSymbol byte token
+      → Spells text tokens
+      → Spells (byte ∷ text) (token ∷ tokens)
+  -- The letters r, e and m.
+  rem : (text : List ℕ) (tokens : List Token)
+      → Spells text tokens
+      → Spells (114 ∷ 101 ∷ 109 ∷ text) (Rem ∷ tokens)
+  number : (digits : List ℕ) (n : ℕ) (text : List ℕ) (tokens : List Token)
+      → IsNumeral digits n
+      → ¬ StartsWithDigit text
+      → Spells text tokens
+      → Spells (digits ++ text) (Number n ∷ tokens)
+
+-- ---- From tokens to a tree
+
+pub data Tree : Type 0 where
+  literal : ℤ → Tree
+  negative : Tree → Tree
+  binary : Op → Tree → Tree → Tree
+
+pub data Kind : Type 0 where
+  factor : Kind
+  product : Kind
+  sum : Kind
+
+-- A sum adds and subtracts products, and a product multiplies and divides factors. Both group to the left.
+pub data Fits : Kind → List Token → Tree → Type 0 where
+  number : (n : ℕ) → Fits factor [ Number n ] (literal (pos n))
+  minus_number : (n : ℕ) → Fits factor [ Minus, Number n ] (literal (neg_ℤ (pos n)))
+  brackets : (a : List Token) (x : Tree) → Fits sum a x → Fits factor (Open ∷ a ++ [ Close ]) x
+  minus_brackets : (a : List Token) (x : Tree)
+      → Fits sum a x
+      → Fits factor (Minus ∷ Open ∷ a ++ [ Close ]) (negative x)
+
+  one_factor : (a : List Token) (x : Tree) → Fits factor a x → Fits product a x
+  times : (a b : List Token) (x y : Tree)
+      → Fits product a x
+      → Fits factor b y
+      → Fits product (a ++ Star ∷ b) (binary Multiply x y)
+  over : (a b : List Token) (x y : Tree)
+      → Fits product a x
+      → Fits factor b y
+      → Fits product (a ++ Slash ∷ b) (binary Divide x y)
+  modulo : (a b : List Token) (x y : Tree)
+      → Fits product a x
+      → Fits factor b y
+      → Fits product (a ++ Rem ∷ b) (binary Remainder x y)
+
+  one_product : (a : List Token) (x : Tree) → Fits product a x → Fits sum a x
+  add : (a b : List Token) (x y : Tree)
+      → Fits sum a x
+      → Fits product b y
+      → Fits sum (a ++ Plus ∷ b) (binary Add x y)
+  subtract : (a b : List Token) (x y : Tree)
+      → Fits sum a x
+      → Fits product b y
+      → Fits sum (a ++ Minus ∷ b) (binary Subtract x y)
+
+-- The line can be read as this tree.
+abbrev pub Reads : (line : List ℕ) → Tree → Type 0
+Reads line tree = (tokens : List Token) × Spells line tokens × Fits sum tokens tree

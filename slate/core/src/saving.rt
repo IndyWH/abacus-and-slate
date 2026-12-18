@@ -1,0 +1,62 @@
+// Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! How a save names its files, and what it has to know of the old one.
+
+ghost { use Rattle.editor_core.specs.Inside as inside };
+ghost { use Rattle.editor_core.specs.Saving as saving };
+
+/// A path, as Linux takes it.
+pub fn string(path: &[u8]) -> Vec<u8>
+    ensures { result ≡ path.now ++ [ 0 ] }
+{
+    let mut name = path.to_vec();
+    name.push(0);
+    name
+}
+
+/// A path up to its last slash, and with it.
+pub fn folder(path: &[u8]) -> Vec<u8>
+    ensures { result ≡ saving.folder path.now }
+{
+    let mut folder = Vec::new();
+    let mut part = Vec::new();
+    for &byte in path {
+        part.push(byte);
+        if byte == b'/' {
+            folder.append(&mut part);
+        }
+    }
+    folder
+}
+
+/// The temporary file's name in the same folder.
+pub fn temporary(path: &[u8], letter: u8) -> Vec<u8>
+    ensures { result ≡ saving.temporary path.now letter ++ [ 0 ] }
+{
+    let mut name = folder(path);
+    name.extend_from_slice(b".slate-save-");
+    name.push(letter);
+    name.push(0);
+    name
+}
+
+/// The old file's rights, if it is an ordinary file that its owner may write.
+pub fn rights_of(facts: &[u8; 144]) -> Option<u32>
+    ensures { result ≡ saving.rights_of facts.now }
+{
+    let low = facts[24];
+    let high = facts[25];
+    if high / 16 == 8 && low >= 128 {
+        Some(low as u32 + high as u32 % 2 * 256)
+    } else {
+        None
+    }
+}
+
+/// What a system call's answer says. An error is a number below zero.
+pub fn checked(answer: isize) -> Result<(), usize>
+    ensures good { (it : _) → result ≡ Ok it → inside.IsGood answer }
+    ensures bad { (error : ℕ) → result ≡ Err error → inside.IsError answer error }
+{
+    if answer < 0 { Err(answer.unsigned_abs()) } else { Ok(()) }
+}

@@ -1,0 +1,178 @@
+-- Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+-- Claims 1, 2, 3 and 5: what one edit does, and when it is refused.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.editor_core.specs.Claims use
+    Claim1, Claim2, Claim3, Claim5, Fits, OnlyMarked, mark_of, other_mark_of
+from Rattle.editor_core.specs.Commands use letter_in, moved, replies, respond_to
+from Rattle.editor_core.specs.Document use
+    Document, State, cell, edited, is_inside, is_range, part, set_cell, set_range, state
+from Rattle.editor_core.types use
+    Apply, Bold, Delete, Insert, Italic, SetMark, document-Cell as Cell, document-Edit as Edit,
+    document-Mark as Mark
+from RattleGenerated.Prelude use None, Option, Some
+from native.Bool use leb
+from native.List use
+    drop, drop-drop, drop_left, get_elem?, length, length-append, length-drop, length-map, length-take_of_le,
+    take, take-append-drop, take_left
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- Two parts, of which the first has `n` characters
+
+mod _ (n : ℕ) (front back : Document) (is : length front ≡ n) where
+  first_part : take n (front ++ back) ≡ front
+  first_part = ap (λ k. take k (front ++ back)) (sym is) ∙ take_left front back
+
+  second_part : drop n (front ++ back) ≡ back
+  second_part = ap (λ k. drop k (front ++ back)) (sym is) ∙ drop_left front back
+
+pub claim1 : Claim1
+claim1 at marks text document fits =
+    let long = length-take_of_le at document fits in
+    let new = map (cell marks) text in
+    let size = length-map text (cell marks) in
+    let later = second_part at (take at document) (new ++ drop at document) long in
+    record {
+      before_it = first_part at (take at document) (new ++ drop at document) long;
+      the_text = ap (take (length text)) later ∙ first_part (length text) new (drop at document) size;
+      after_it =
+          sym (drop-drop (length text) at (take at document ++ (new ++ drop at document)))
+            ∙ ap (drop (length text)) later
+            ∙ second_part (length text) new (drop at document) size;
+    }
+
+pub claim2 : Claim2
+claim2 from to document up fits =
+    let long = length-take_of_le from document (omega only (up, fits)) in
+    record {
+      before_it = first_part from (take from document) (drop to document) long;
+      after_it = second_part from (take from document) (drop to document) long;
+    }
+
+-- ---- Marks
+
+mod _ (f : Cell → Cell) where
+  outside_same : (front mid back : Document) (i : ℕ)
+      → (i < length front) ⊎ (length front + length mid ≤ i)
+      → get_elem? (front ++ (map f mid ++ back)) i ≡ get_elem? (front ++ (mid ++ back)) i
+  outside_same [] [] back i _ = refl
+  outside_same [] (it ∷ mid) back zero (inl never) = absurd omega
+  outside_same [] (it ∷ mid) back zero (inr never) = absurd omega
+  outside_same [] (it ∷ mid) back (suc i) (inl never) = absurd omega
+  outside_same [] (it ∷ mid) back (suc i) (inr far) = outside_same [] mid back i (inr omega)
+  outside_same (it ∷ front) mid back zero _ = refl
+  outside_same (it ∷ front) mid back (suc i) (inl near) = outside_same front mid back i (inl omega)
+  outside_same (it ∷ front) mid back (suc i) (inr far) = outside_same front mid back i (inr omega)
+
+  inside_changed : (front mid back : Document) (i : ℕ) (old : Cell)
+      → length front ≤ i
+      → i < length front + length mid
+      → get_elem? (front ++ (mid ++ back)) i ≡ Some old
+      → get_elem? (front ++ (map f mid ++ back)) i ≡ Some (f old)
+  inside_changed [] [] back i old _ near _ = absurd omega
+  inside_changed [] (it ∷ mid) back zero old _ _ is = let same : it ≡ old = cc only is in ap (λ c. Some (f c)) same
+  inside_changed [] (it ∷ mid) back (suc i) old _ near is = inside_changed [] mid back i old omega omega is
+  inside_changed (it ∷ front) mid back zero old far _ _ = absurd omega
+  inside_changed (it ∷ front) mid back (suc i) old far near is =
+      inside_changed front mid back i old omega omega is
+
+map_joined : {A B : Type 0} (f : A → B) (s t : List A) → map f (s ++ t) ≡ map f s ++ map f t
+map_joined f [] t = refl
+map_joined f (x ∷ s) t = ap (f x ∷◌) (map_joined f s t)
+
+letters_kept : (mark : Mark) (on : Bool) (cells : Document)
+    → map letter_in (map (set_cell mark on) cells) ≡ map letter_in cells
+letters_kept mark on [] = refl
+letters_kept mark on (it ∷ rest) = ap (it.letter ∷◌) (letters_kept mark on rest)
+
+only_marked : (mark : Mark) (on : Bool) (old : Cell) → OnlyMarked mark on old (set_cell mark on old)
+only_marked Bold on old = record { same_letter = refl; is_set = refl; same_other = refl }
+only_marked Italic on old = record { same_letter = refl; is_set = refl; same_other = refl }
+
+pub claim3 : Claim3
+claim3 mark on from to document up fits =
+    let f = set_cell mark on in
+    let front = take from document in
+    let mid = part from to document in
+    let back = drop to document in
+    let front_size : length front ≡ from = length-take_of_le from document (omega only (up, fits)) in
+    let mid_size : length mid ≡ to - from =
+      length-take_of_le (to - from) (drop from document) (omega only (up, fits, length-drop from document)) in
+    let end : from + (to - from) ≡ to = omega only up in
+    let whole : front ++ (mid ++ back) ≡ document =
+      ap (λ them. front ++ (mid ++ them))
+          (ap (λ n. drop n document) (sym end) ∙ sym (drop-drop (to - from) from document))
+        ∙ ap (front ++◌) (take-append-drop (to - from) (drop from document))
+        ∙ take-append-drop from document in
+    let texts : map letter_in (front ++ (map f mid ++ back)) ≡ map letter_in (front ++ (mid ++ back)) =
+      map_joined letter_in front (map f mid ++ back)
+        ∙ ap (map letter_in front ++◌)
+            (map_joined letter_in (map f mid) back
+              ∙ ap (◌++ map letter_in back) (letters_kept mark on mid)
+              ∙ sym (map_joined letter_in mid back))
+        ∙ sym (map_joined letter_in front (mid ++ back)) in
+    let same_text = texts ∙ ap (map letter_in) whole in
+    record {
+      none_added_or_lost =
+          sym (length-map (front ++ (map f mid ++ back)) letter_in) ∙ ap length same_text
+            ∙ length-map document letter_in;
+      same_text = same_text;
+      outside = λ i where_it_is.
+          outside_same f front mid back i
+              (elim where_it_is [
+                | inl near ↦ inl (omega only (near, front_size))
+                | inr far ↦ inr (omega only (far, front_size, mid_size, end))
+              ])
+            ∙ ap (λ them. get_elem? them i) whole;
+      in_range = λ i old far near is.
+          (f old,
+            inside_changed f front mid back i old (omega only (far, front_size))
+              (omega only (near, front_size, mid_size, end))
+              (ap (λ them. get_elem? them i) whole ∙ is),
+            only_marked mark on old);
+    }
+
+-- ---- Outside the document
+
+range_fits : (from to : ℕ) (document : Document)
+    → is_range from to document ≡ true → from ≤ to × to ≤ length document
+range_fits from to document is =
+    let parts = both (leb from to) (leb to (length document)) is in (grind only parts.0, grind only parts.1)
+  where
+    both : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+    both true b is = (refl, is)
+    both false b is = absurd (cc only is)
+
+fits_if : (it : Edit) (document : Document) → is_inside it document ≡ true → Fits it document
+fits_if (Insert at _ _) document is = grind only is
+fits_if (Delete from to) document is = range_fits from to document is
+fits_if (SetMark _ _ from to) document is = range_fits from to document is
+
+range_if : (from to : ℕ) (document : Document)
+    → from ≤ to → to ≤ length document → is_range from to document ≡ true
+range_if from to document up fits = grind only (up, fits)
+
+inside_if : (it : Edit) (document : Document) → Fits it document → is_inside it document ≡ true
+inside_if (Insert at _ _) document fits = grind only fits
+inside_if (Delete from to) document fits = range_if from to document fits.0 fits.1
+inside_if (SetMark _ _ from to) document fits = range_if from to document fits.0 fits.1
+
+is_not : (b : Bool) → ¬ (b ≡ true) → b ≡ false
+is_not true isn_t = absurd (isn_t refl)
+is_not false _ = refl
+
+pub claim5 : Claim5
+claim5 it s =
+    let after = state (s.now ∷ s.past) (edited it s.now) [] in
+    let result : Bool → Option State = λ b. cond b (Some after) None in
+    (λ outside.
+        ap (λ b. moved s (result b) "error: outside the document")
+          (is_not (is_inside it s.now) λ is. outside (fits_if it s.now is)),
+      λ fits.
+        let is = inside_if it s.now fits in
+        (after, ap result is, ap (λ b. moved s (result b) "error: outside the document") is))

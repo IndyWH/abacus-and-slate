@@ -1,0 +1,151 @@
+-- Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Text.Characters use characters_of
+from Rattle.core.specs.Text.Utf8 use IsUtf8, encode_all
+from Rattle.editor_core.crate.given use
+    is_path-given, make-given, print-given, saving-folder-given, read_all-given, run-given, write_all-given,
+    command-cut-given, command-number-given, command-unescape-given, reply-push_escaped-given,
+    reply-push_marks-given,
+    document-set-given, document-with_marks-given, markdown-decode-given, markdown-read-given,
+    markdown-write-given
+use Rattle.editor_core.specs.Commands as commands
+use Rattle.editor_core.specs.Inside as inside
+from Rattle.editor_core.specs.Document use State
+from Rattle.editor_core.specs.Story use Story, answers, first_letter, loads, stores, tries
+from Rattle.editor_core.specs.Saving use folder
+from RattleGenerated.Prelude use Option
+from native.Bool use eqb, ltb
+from native.List use length
+from RattleLanguage.Options use all, any
+from std.Bool use cond
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.editor_core.specs.Document use cell, set_cell
+use Rattle.editor_core.specs.Markdown as markdown
+from std.List use List, [], map, ◌++◌
+from std.Path use ◌≡◌
+
+abbrev pub document-with_marks {𝓁} : document-with_marks-given {𝓁, _}
+document-with_marks = record {
+  loop-letter = λ now.
+      now.cells ++ map (cell now.marks) now.letter-iterator ≡ map (cell now.marks) now.args.text.now;
+}
+
+abbrev pub document-set {𝓁} : document-set-given {𝓁, _}
+document-set = record {
+  loop-cell = λ now.
+      now.after ++ map (set_cell now.mark now.on) now.cell-iterator
+      ≡ map (set_cell now.mark now.on) now.args.cells.now;
+}
+
+abbrev pub markdown-decode {𝓁} : markdown-decode-given {𝓁, _}
+markdown-decode = record {
+  loop-letter = λ now.
+      IsUtf8 now.letter-iterator
+      × (now.letters ++ characters_of now.letter-iterator ≡ characters_of now.args.bytes.now);
+}
+
+abbrev pub markdown-write {𝓁} : markdown-write-given {𝓁, _}
+markdown-write = record {
+  loop-cell = λ now.
+      now.text ++ encode_all (markdown.write_after now.marks now.cell-iterator)
+      ≡ markdown.write now.args.cells.now;
+}
+
+abbrev pub markdown-read {𝓁} : markdown-read-given {𝓁, _}
+markdown-read = record {
+  loop-letter = λ now.
+      markdown.before now.cells (markdown.read_after now.marks now.stars now.after_backslash now.letter-iterator)
+      ≡ markdown.read now.args.bytes.now;
+}
+
+abbrev pub command-cut {𝓁} : command-cut-given {𝓁, _}
+command-cut = record {
+  loop-byte = λ now.
+      cond now.is_past (now.word, now.rest ++ now.byte-iterator)
+        (now.word ++ (commands.cut now.byte-iterator).0, now.rest ++ (commands.cut now.byte-iterator).1)
+      ≡ commands.cut now.args.text.now;
+}
+
+abbrev pub command-number {𝓁} : command-number-given {𝓁, _}
+command-number = record {
+  loop-byte = λ now. commands.digits now.so_far now.byte-iterator ≡ commands.digits 0 now.args.text.now;
+}
+
+abbrev pub command-unescape {𝓁} : command-unescape-given {𝓁, _}
+command-unescape = record {
+  loop-byte = λ now.
+      commands.put_all now.plain (commands.unescape_after now.after_backslash now.byte-iterator)
+      ≡ commands.unescape now.args.text.now;
+}
+
+abbrev pub reply-push_escaped {𝓁} : reply-push_escaped-given {𝓁, _}
+reply-push_escaped = record {
+  loop-byte = λ now.
+      now.reply.old ++ commands.escape now.byte-iterator
+      ≡ now.args.reply.old ++ commands.escape now.args.text.now;
+}
+
+abbrev pub reply-push_marks {𝓁} : reply-push_marks-given {𝓁, _}
+reply-push_marks = record {
+  loop-cell = λ now.
+      (now.reply.old ++ map commands.marks_in now.cell-iterator
+        ≡ now.args.reply.old ++ map commands.marks_in now.args.cells.now)
+      × (now.text ++ encode_all (map commands.letter_in now.cell-iterator)
+        ≡ encode_all (map commands.letter_in now.args.cells.now));
+}
+
+abbrev pub is_path {𝓁} : is_path-given {𝓁, _}
+is_path = record {
+  loop-byte = λ now. all (ltb 0) now.byte-iterator ≡ all (ltb 0) now.args.path.now;
+}
+
+-- The loops with system calls tell the story on from whatever their function started with.
+abbrev pub read_all {𝓁} : read_all-given {𝓁, _}
+read_all = record {
+  loop-file = λ now.
+      (0 < length now.buffer)
+      × ((unread : List ℕ) (s : State)
+        → Story now.io.old unread (loads s now.args.file [])
+        → Story now.io.now unread (loads s now.args.file now.content));
+}
+
+abbrev pub write_all {𝓁} : write_all-given {𝓁, _}
+write_all = record {
+  loop-left = λ now.
+      (unread : List ℕ) (s : State) (path : List ℕ) (letter : ℕ)
+      → Story now.io.old unread (stores s path letter now.args.file now.args.bytes.now)
+      → Story now.io.now unread (stores s path letter now.args.file now.left.now);
+}
+
+abbrev pub make {𝓁} : make-given {𝓁, _}
+make = record {
+  loop-answer = λ now.
+      (0 < now.letter)
+      × ((unread : List ℕ) (s : State) (rights : Option ℕ)
+        → Story now.io.old unread (tries s now.args.path.now rights first_letter)
+        → Story now.io.now unread (tries s now.args.path.now rights now.letter));
+}
+
+abbrev pub saving-folder {𝓁} : saving-folder-given {𝓁, _}
+saving-folder = record {
+  loop-byte = λ now.
+      cond (any (eqb 47) now.byte-iterator) (now.folder ++ now.part ++ folder now.byte-iterator) now.folder
+      ≡ folder now.args.path.now;
+}
+
+abbrev pub print {𝓁} : print-given {𝓁, _}
+print = record {
+  loop-left = λ now.
+      (unread : List ℕ) (s : State)
+      → Story now.io.old unread (answers s now.args.text.now)
+      → Story now.io.now unread (answers s now.left.now);
+}
+
+abbrev pub run {𝓁} : run-given {𝓁, _}
+run = record {
+  loop-count = λ now. (0 < length now.buffer) × inside.Reading now.io.now now.editor now.line [];
+  loop-byte = λ now. inside.Reading now.io.now now.editor now.line now.byte-iterator;
+}

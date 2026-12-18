@@ -1,0 +1,29 @@
+-- Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+-- What the core claims. Read these in order.
+
+-- What a document is, and what each edit, undo and redo does.
+pub mod Document
+-- How a document is written as Markdown and read back.
+pub mod Markdown
+-- How a save names its files, and what it asks of Linux.
+pub mod Saving
+-- What each line of input means, and the reply to it.
+pub mod Commands
+-- What the program does with Linux.
+pub mod Story
+-- What makes a save safe, said of the calls themselves.
+pub mod SafeSaves
+-- The claims, one by one.
+pub mod Claims
+
+-- Only for the proofs.
+pub mod Inside
+
+pub from Rattle.core.specs.Text.Utf8 use encode_all
+pub from Rattle.editor_core.specs.Story use Exits, Working
+pub from Rattle.std.specs.System.Io use Own, all_calls
+pub from std.List use map
+pub from Rattle.editor_core.specs.Document use State
+pub from Rattle.std.specs.System.Linux use may_pass
+pub from text.TextBytes use bytes

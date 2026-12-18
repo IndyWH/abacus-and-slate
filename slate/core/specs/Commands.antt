@@ -1,0 +1,221 @@
+-- Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+-- The commands, how a line spells one, and the reply to each. A line and a reply are bytes, without the line feed.
+--
+--   insert plain 12 TEXT    also `bold`, `italic` and `both`
+--   delete 3 10
+--   set bold on 3 10        also `italic` and `off`
+--   undo     redo     show     open PATH     save PATH
+--
+-- In TEXT and PATH, `\n` is a line feed and `\\` a backslash.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌
+from Prim.Native.String use String
+from Rattle.core.specs.Numbers.Decimal use of_natural
+from Rattle.core.specs.Text.Utf8 use encode_all
+from Rattle.editor_core.specs.Document use
+    Document, State, edit, opened, redo, undo
+from Rattle.editor_core.specs.Markdown use ReadResult, decode, read
+from Rattle.editor_core.specs.Saving use folder
+from Rattle.editor_core.types use
+    Apply, Bold, Delete, Insert, Italic, NotText, Open, Redo, Save, SetMark, Show, TooManyStars, Unclosed, Undo,
+    command-Command as Command, document-Cell as Cell, document-Mark as Mark, document-Marks as Marks,
+    markdown-Problem as Problem
+from RattleGenerated.Prelude use Err, None, Ok, Option, Some
+from RattleLanguage.Options use all
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from text.TextBytes use bytes
+
+abbrev pub then : {A B : Type 0} → Option A → (A → Option B) → Option B
+then (Some it) next = next it
+then None next = None
+
+-- ---- Text on one line
+
+-- 10 is a line feed, 92 a backslash and 110 the letter n.
+abbrev pub escape_byte : ℕ → List ℕ
+escape_byte byte = cond (eqb byte 10) [ 92, 110 ] (cond (eqb byte 92) [ 92, 92 ] [ byte ])
+
+abbrev pub escape : List ℕ → List ℕ
+escape [] = []
+escape (byte ∷ rest) = escape_byte byte ++ escape rest
+
+abbrev pub put_first : ℕ → Option (List ℕ) → Option (List ℕ)
+put_first byte (Some rest) = Some (byte ∷ rest)
+put_first byte None = None
+
+abbrev pub unescape_after : (after_backslash : Bool) → List ℕ → Option (List ℕ)
+unescape_after false [] = Some []
+unescape_after true [] = None
+unescape_after false (byte ∷ rest) =
+    cond (eqb byte 92) (unescape_after true rest) (put_first byte (unescape_after false rest))
+unescape_after true (byte ∷ rest) =
+    cond (eqb byte 110) (put_first 10 (unescape_after false rest))
+      (cond (eqb byte 92) (put_first 92 (unescape_after false rest)) None)
+
+abbrev pub unescape : List ℕ → Option (List ℕ)
+unescape = unescape_after false
+
+abbrev pub put_all : List ℕ → Option (List ℕ) → Option (List ℕ)
+put_all start (Some rest) = Some (start ++ rest)
+put_all start None = None
+
+-- ---- Words and numbers
+
+-- What follows the word, if the line starts with it.
+abbrev pub strip : (word line : List ℕ) → Option (List ℕ)
+strip [] line = Some line
+strip (_ ∷ _) [] = None
+strip (a ∷ word) (b ∷ line) = cond (eqb a b) (strip word line) None
+
+-- What stands before the first space, and what stands after it.
+abbrev pub cut : List ℕ → List ℕ × List ℕ
+cut [] = ([], [])
+cut (byte ∷ rest) = cond (eqb byte 32) ([], rest) (byte ∷ (cut rest).0, (cut rest).1)
+
+abbrev pub is_digit : ℕ → Bool
+is_digit byte = leb 48 byte && leb byte 57
+
+-- A number has to stay below 10^18. No document is that long.
+abbrev pub digits : (so_far : ℕ) → List ℕ → Option ℕ
+digits so_far [] = Some so_far
+digits so_far (byte ∷ rest) =
+    cond (is_digit byte && ltb so_far 100000000000000000) (digits (so_far * 10 + (byte - 48)) rest) None
+
+abbrev pub number : List ℕ → Option ℕ
+number [] = None
+number (byte ∷ rest) = digits 0 (byte ∷ rest)
+
+-- ---- Lines
+
+abbrev pub insertion : Marks → List ℕ → Option Command
+insertion marks rest =
+    then (number (cut rest).0) λ at.
+      then (unescape (cut rest).1) λ text.
+        then (decode text) λ letters. Some (Apply (Insert at marks letters))
+
+abbrev pub range : (ℕ → ℕ → Command) → List ℕ → Option Command
+range make rest = then (number (cut rest).0) λ from. then (number (cut rest).1) λ to. Some (make from to)
+
+abbrev pub deletion : ℕ → ℕ → Command
+deletion from to = Apply (Delete from to)
+
+abbrev pub setting : Mark → Bool → ℕ → ℕ → Command
+setting mark on from to = Apply (SetMark mark on from to)
+
+abbrev pub with_path : (List ℕ → Command) → List ℕ → Option Command
+with_path make rest = then (unescape rest) λ path. Some (make path)
+
+abbrev pub alone : Command → List ℕ → Option Command
+alone command [] = Some command
+alone command (_ ∷ _) = None
+
+-- If the line starts with the word, the rest of it decides. If not, the next word is tried.
+abbrev pub when : Option (List ℕ) → (List ℕ → Option Command) → Option Command → Option Command
+when (Some rest) reading otherwise = reading rest
+when None reading otherwise = otherwise
+
+abbrev pub marked : (bold italic : Bool) → Marks
+marked bold italic = record { bold = bold; italic = italic }
+
+abbrev pub parse_edit : List ℕ → Option Command
+parse_edit line =
+    when (strip (bytes "insert plain ") line) (insertion (marked false false)) (
+      when (strip (bytes "insert bold ") line) (insertion (marked true false)) (
+        when (strip (bytes "insert italic ") line) (insertion (marked false true)) (
+          when (strip (bytes "insert both ") line) (insertion (marked true true)) (
+            when (strip (bytes "delete ") line) (range deletion) None))))
+
+abbrev pub parse_set : List ℕ → Option Command
+parse_set line =
+    when (strip (bytes "set bold on ") line) (range (setting Bold true)) (
+      when (strip (bytes "set bold off ") line) (range (setting Bold false)) (
+        when (strip (bytes "set italic on ") line) (range (setting Italic true)) (
+          when (strip (bytes "set italic off ") line) (range (setting Italic false)) None)))
+
+abbrev pub parse_other : List ℕ → Option Command
+parse_other line =
+    when (strip (bytes "undo") line) (alone Undo) (
+      when (strip (bytes "redo") line) (alone Redo) (
+        when (strip (bytes "show") line) (alone Show) (
+          when (strip (bytes "open ") line) (with_path Open) (
+            when (strip (bytes "save ") line) (with_path Save) None))))
+
+abbrev pub or_else : Option Command → Option Command → Option Command
+or_else (Some command) _ = Some command
+or_else None other = other
+
+abbrev pub parse : List ℕ → Option Command
+parse line = or_else (parse_edit line) (or_else (parse_set line) (parse_other line))
+
+-- ---- Replies
+
+-- `-`, `b`, `i` and `x`: no mark, bold, italic and both.
+abbrev pub mark_byte : Marks → ℕ
+mark_byte marks = cond marks.bold (cond marks.italic 120 98) (cond marks.italic 105 45)
+
+abbrev pub marks_in : Cell → ℕ
+marks_in it = mark_byte it.marks
+
+abbrev pub letter_in : Cell → ℕ
+letter_in it = it.letter
+
+-- The marks, one byte for each character, then a space, and then the text.
+abbrev pub shown : Document → List ℕ
+shown document =
+    bytes "document "
+    ++ (map marks_in document ++ 32 ∷ escape (encode_all (map letter_in document)))
+
+-- The system call failed, and this is Linux's number for why.
+abbrev pub refused : ℕ → List ℕ
+refused error = bytes "error: Linux refused, number " ++ of_natural error
+
+abbrev pub explain : Problem → List ℕ
+explain NotText = bytes "error: the file is not text in UTF-8"
+explain TooManyStars = bytes "error: the file has more than three stars in a row"
+explain Unclosed = bytes "error: the file has a bold or italic that never ends"
+
+-- Linux takes a path with no zero byte, up to a limit.
+abbrev pub is_path : List ℕ → Bool
+is_path path = all (ltb 0) path && ltb (length path) 4096
+
+-- A save needs room in the path for its temporary file's name as well.
+abbrev pub can_save : List ℕ → Bool
+can_save path = is_path path && ltb (length (folder path)) 4000
+
+-- A command is either done at once, or needs a file first.
+pub data Response : Type 0 where
+  replies : State → (reply : List ℕ) → Response
+  opens_file : (path : List ℕ) → Response
+  saves_file : (path : List ℕ) → Response
+
+-- An error leaves the state as it was.
+abbrev pub moved : State → Option State → (error : String) → Response
+moved s (Some after) error = replies after (bytes "ok")
+moved s None error = replies s (bytes error)
+
+abbrev pub respond_to : State → Option Command → Response
+respond_to s (Some (Apply it)) = moved s (edit it s) "error: outside the document"
+respond_to s (Some Undo) = moved s (undo s) "error: nothing to undo"
+respond_to s (Some Redo) = moved s (redo s) "error: nothing to redo"
+respond_to s (Some Show) = replies s (shown s.now)
+respond_to s (Some (Open path)) =
+    cond (is_path path) (opens_file path) (replies s (bytes "error: not a usable path"))
+respond_to s (Some (Save path)) =
+    cond (can_save path) (saves_file path) (replies s (bytes "error: not a usable path"))
+respond_to s None = replies s (bytes "error: cannot read the command")
+
+abbrev pub respond : State → (line : List ℕ) → Response
+respond s line = respond_to s (parse line)
+
+-- What opening a file does, once its whole content is there.
+abbrev pub loaded_state : State → ReadResult → State
+loaded_state s (Ok document) = opened document
+loaded_state s (Err _) = s
+
+abbrev pub loaded_reply : ReadResult → List ℕ
+loaded_reply (Ok _) = bytes "ok"
+loaded_reply (Err problem) = explain problem

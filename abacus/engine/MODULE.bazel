@@ -1,0 +1,10 @@
+# Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+"""The proved arithmetic engine of the calculator."""
+
+module(name = "calculator_engine")
+
+bazel_dep(name = "rattle")
+local_path_override(
+    module_name = "rattle",
+    path = "../../../rattle/rattle",
+)

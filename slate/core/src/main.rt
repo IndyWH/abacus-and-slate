@@ -1,0 +1,459 @@
+// Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The document core of the word processor. It reads one command on each line, and replies with one line.
+//!
+//! The theorem is the contract of `main`. `specs/Lib.antt` says what it means.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod command;
+mod document;
+mod markdown;
+mod reply;
+mod saving;
+
+use command::{Command, parse};
+use document::Editor;
+use reply::{explain, refused, shown};
+use saving::{checked, folder, rights_of, string, temporary};
+use std::io::{self, Errno};
+use std::os::linux;
+
+ghost { use Rattle.editor_core.specs.Commands as commands };
+ghost { use Rattle.editor_core.specs.Inside as inside };
+ghost { use Rattle.editor_core.specs.Saving as saving };
+ghost { use Rattle.editor_core.specs.Story as story };
+
+const INPUT: u32 = 0;
+const OUTPUT: u32 = 1;
+
+/// The working directory, as `openat` names it.
+const HERE: u32 = 0xffff_ff9c;
+
+const TO_READ: u32 = 0x80100;
+/// Linux refuses this if there is a file of that name already.
+const TO_MAKE: u32 = 0x801c1;
+const TO_FLUSH: u32 = 0x90100;
+
+const NO_SUCH_FILE: isize = -2;
+const EXISTS: isize = -17;
+
+/// What a line asks for: just a reply, or first a file.
+#[derive(Drop)]
+enum Response {
+    Reply(Vec<u8>),
+    Load(Vec<u8>),
+    Store(Vec<u8>),
+}
+
+fn is_path(path: &[u8]) -> bool
+    ensures { result ≡ commands.is_path path.now }
+{
+    for &byte in path {
+        if byte == 0 {
+            return false;
+        }
+    }
+    path.len() < 4096
+}
+
+fn can_save(path: &[u8]) -> bool
+    ensures { result ≡ commands.can_save path.now }
+{
+    is_path(path) && folder(path).len() < 4000
+}
+
+fn outcome(is_done: bool, error: &[u8]) -> Response
+    ensures { result ≡ types.Reply (cond is_done (specs.bytes "ok") error.now) }
+{
+    Response::Reply(if is_done { Vec::from(b"ok") } else { error.to_vec() })
+}
+
+/// All that a line does without a system call.
+fn respond(editor: &mut Editor, line: &[u8]) -> Response
+    requires sound { inside.IsSound editor.old }
+    ensures does {
+        (s : specs.State) → inside.Holds editor.old s
+          → inside.Responds (commands.respond s line.now) s editor.new result
+    }
+    ensures path { inside.HasPath result }
+{
+    match parse(line) {
+        Some(Command::Apply(edit)) => {
+            let is_done = editor.edit(edit);
+            outcome(is_done, b"error: outside the document")
+        }
+        Some(Command::Undo) => {
+            let is_done = editor.undo();
+            outcome(is_done, b"error: nothing to undo")
+        }
+        Some(Command::Redo) => {
+            let is_done = editor.redo();
+            outcome(is_done, b"error: nothing to redo")
+        }
+        Some(Command::Show) => Response::Reply(shown(&editor.cells)),
+        Some(Command::Open(path)) => {
+            if is_path(&path) {
+                Response::Load(path)
+            } else {
+                Response::Reply(Vec::from(b"error: not a usable path"))
+            }
+        }
+        Some(Command::Save(path)) => {
+            if can_save(&path) {
+                Response::Store(path)
+            } else {
+                Response::Reply(Vec::from(b"error: not a usable path"))
+            }
+        }
+        None => Response::Reply(Vec::from(b"error: cannot read the command")),
+    }
+}
+
+/// Opens a file to read it, or gives the reply that says why not.
+#[partial]
+#[never_panics]
+fn open_file(path: &[u8]) -> Result<u32, Vec<u8>>
+    requires path { commands.is_path path.now ≡ true }
+    requires io { inside.CanOpen io.old path.now }
+    always io { specs.Own specs.Working io.log }
+    ensures io { inside.HasOpened io.old io.new path.now result }
+{
+    let answer = linux::openat(HERE, &string(path), TO_READ, 0);
+    if answer < 0 {
+        return Err(refused(answer.unsigned_abs()));
+    }
+    let file = answer as u32;
+    if file < 3 {
+        unsafe { linux::close(file) };
+        return Err(Vec::from(b"error: a standard stream is closed"));
+    }
+    Ok(file)
+}
+
+/// Reads an open file to its end.
+#[partial]
+#[never_panics]
+fn read_all(file: u32) -> Result<Vec<u8>, usize>
+    requires io { inside.CanLoad io.old file }
+    always io { specs.Own specs.Working io.log }
+    ensures io { inside.HasLoaded io.old io.new file result }
+{
+    let mut content = Vec::new();
+    let mut buffer = [0; 65536];
+    loop {
+        match io::read(file, &mut buffer) {
+            Ok(count) => {
+                if count == 0 {
+                    return Ok(content);
+                }
+                content.extend_from_slice(buffer.split_at(count).0);
+            }
+            Err(error) => return Err(error.0 as usize),
+        }
+    }
+}
+
+/// A write may take only some of the bytes.
+#[partial]
+#[never_panics]
+fn write_all(file: u32, bytes: &[u8]) -> Result<(), usize>
+    requires io { inside.CanStore io.old file bytes.now }
+    always io { specs.Own specs.Working io.log }
+    ensures io { inside.HasStored io.old io.new file bytes.now result }
+{
+    let mut left = bytes;
+    while left.len() > 0 {
+        match io::write(file, left) {
+            Ok(count) => left = left.split_at(count).1,
+            Err(error) => return Err(error.0 as usize),
+        }
+    }
+    Ok(())
+}
+
+#[partial]
+#[never_panics]
+fn load(editor: &mut Editor, path: Vec<u8>) -> Vec<u8>
+    requires path { commands.is_path path ≡ true }
+    requires io { inside.CanOpen io.old path }
+    always io { specs.Own specs.Working io.log }
+    ensures io { inside.Loads io.old io.new path editor.old editor.new result }
+{
+    let file = match open_file(&path) {
+        Ok(file) => file,
+        Err(reply) => return reply,
+    };
+    let reply = match read_all(file) {
+        Ok(content) => match markdown::read(&content) {
+            Ok(cells) => {
+                *editor = Editor::open(cells);
+                Vec::from(b"ok")
+            }
+            Err(problem) => explain(problem),
+        },
+        Err(error) => refused(error),
+    };
+    unsafe { linux::close(file) };
+    reply
+}
+
+// ---- Saving. The old file stays as it is until the whole new one is on the disk.
+
+/// Looks at the old file, if there is one, and gives its rights. The error is the reply.
+#[partial]
+#[never_panics]
+fn look(path: &[u8]) -> Result<Option<u32>, Vec<u8>>
+    requires path { commands.can_save path.now ≡ true }
+    requires io { inside.CanLook io.old path.now }
+    always io { specs.Own specs.Working io.log }
+    ensures io { inside.HasLooked io.old io.new path.now result }
+{
+    let mut facts = [0; 144];
+    let answer = linux::stat(&string(path), &mut facts);
+    if answer == NO_SUCH_FILE {
+        return Ok(None);
+    }
+    if let Err(error) = checked(answer) {
+        return Err(refused(error));
+    }
+    match rights_of(&facts) {
+        Some(rights) => Ok(Some(rights)),
+        None => Err(Vec::from(b"error: the old file is read-only, or not an ordinary file")),
+    }
+}
+
+/// Makes the temporary file, and gives its letter and its number. If a name is taken, it tries the next one.
+#[partial]
+#[never_panics]
+fn make(path: &[u8]) -> Result<(u8, u32), Vec<u8>>
+    requires path { commands.can_save path.now ≡ true }
+    requires io { inside.CanMake io.old path.now }
+    ensures letter { inside.HasLetter result }
+    always io { specs.Own specs.Working io.log }
+    ensures io { inside.HasMade io.old io.new path.now result }
+{
+    let mut letter = b'a';
+    loop {
+        let answer = linux::openat(HERE, &temporary(path, letter), TO_MAKE, 0o666);
+        if answer == EXISTS && letter < b'z' {
+            letter += 1;
+        } else if answer < 0 {
+            return Err(refused(answer.unsigned_abs()));
+        } else {
+            let file = answer as u32;
+            if file >= 3 {
+                return Ok((letter, file));
+            }
+            unsafe { linux::close(file) };
+            return Err(discard(path, letter, Vec::from(b"error: a standard stream is closed")));
+        }
+    }
+}
+
+/// Gives the temporary file the rights of the old one.
+#[partial]
+#[never_panics]
+fn set_rights(file: u32, rights: Option<u32>) -> Result<(), usize>
+    requires io { inside.CanSet io.old rights file }
+    always io { specs.Own specs.Working io.log }
+    ensures io { inside.HasSet io.old io.new rights file result }
+{
+    match rights {
+        Some(rights) => checked(linux::fchmod(file, rights)),
+        None => Ok(()),
+    }
+}
+
+/// Returns once everything that was written to the file is on the disk.
+#[partial]
+#[never_panics]
+fn flush(file: u32) -> Result<(), usize>
+    requires io { inside.CanFlush io.old file }
+    always io { specs.Own specs.Working io.log }
+    ensures io { inside.HasFlushed io.old io.new file result }
+{
+    checked(linux::fsync(file))
+}
+
+/// Writes the whole temporary file.
+#[partial]
+#[never_panics]
+fn fill(file: u32, rights: Option<u32>, text: &[u8]) -> Result<(), usize>
+    requires io { inside.CanFill io.old rights file text.now }
+    always io { specs.Own specs.Working io.log }
+    ensures io { inside.HasFilled io.old io.new rights file text.now result }
+{
+    set_rights(file, rights)?;
+    write_all(file, text)?;
+    flush(file)
+}
+
+/// Removes the temporary file after an error, and gives back the reply.
+#[partial]
+#[never_panics]
+fn discard(path: &[u8], letter: u8, reply: Vec<u8>) -> Vec<u8>
+    requires path { commands.can_save path.now ≡ true }
+    requires letter { 0 < letter }
+    requires io { inside.CanDiscard io.old path.now letter reply }
+    ensures same { result ≡ reply }
+    always io { specs.Own specs.Working io.log }
+    ensures io { inside.HasDiscarded io.old io.new path.now letter reply }
+{
+    linux::unlink(&temporary(path, letter));
+    reply
+}
+
+/// Flushes the folder, so that the new file is there after a power cut too. Gives the reply.
+#[partial]
+#[never_panics]
+fn settle(path: &[u8]) -> Vec<u8>
+    requires path { commands.can_save path.now ≡ true }
+    requires io { inside.CanSettle io.old path.now }
+    always io { specs.Own specs.Working io.log }
+    ensures io { inside.HasSettled io.old io.new path.now result }
+{
+    let mut name = folder(path);
+    name.push(b'.');
+    name.push(0);
+    let answer = linux::openat(HERE, &name, TO_FLUSH, 0);
+    if answer < 0 {
+        return Vec::from(
+            b"error: the new file is in place, but Linux could not confirm that it is safely on the disk",
+        );
+    }
+    let folder = answer as u32;
+    let reply = match checked(linux::fsync(folder)) {
+        Ok(()) => Vec::from(b"ok"),
+        Err(_) => Vec::from(
+            b"error: the new file is in place, but Linux could not confirm that it is safely on the disk",
+        ),
+    };
+    unsafe { linux::close(folder) };
+    reply
+}
+
+/// Puts the temporary file in the place of the old one, in one step.
+#[partial]
+#[never_panics]
+fn replace(path: &[u8], letter: u8) -> Vec<u8>
+    requires path { commands.can_save path.now ≡ true }
+    requires letter { 0 < letter }
+    requires io { inside.CanReplace io.old path.now letter }
+    always io { specs.Own specs.Working io.log }
+    ensures io { inside.HasReplaced io.old io.new path.now letter result }
+{
+    if let Err(error) = checked(linux::rename(&temporary(path, letter), &string(path))) {
+        return discard(path, letter, refused(error));
+    }
+    settle(path)
+}
+
+#[partial]
+#[never_panics]
+fn store(editor: &Editor, path: &[u8]) -> Vec<u8>
+    requires path { commands.can_save path.now ≡ true }
+    requires io { inside.CanSave io.old path.now editor.now }
+    always io { specs.Own specs.Working io.log }
+    ensures io { inside.Saves io.old io.new path.now editor.now result }
+{
+    let rights = match look(path) {
+        Ok(rights) => rights,
+        Err(reply) => return reply,
+    };
+    let (letter, file) = match make(path) {
+        Ok(made) => made,
+        Err(reply) => return reply,
+    };
+    let text = markdown::write(&editor.cells);
+    if let Err(error) = fill(file, rights, &text) {
+        unsafe { linux::close(file) };
+        return discard(path, letter, refused(error));
+    }
+    if let Err(error) = checked(unsafe { linux::close(file) }) {
+        return discard(path, letter, refused(error));
+    }
+    replace(path, letter)
+}
+
+#[partial]
+#[never_panics]
+fn print(text: &[u8]) -> Result<(), Errno>
+    requires io { inside.CanPrint io.old text.now }
+    always io { specs.Own specs.Working io.log }
+    ensures io { inside.HasPrinted io.old io.new text.now result }
+{
+    let mut left = text;
+    while left.len() > 0 {
+        let count = io::write(OUTPUT, left)?;
+        left = left.split_at(count).1;
+    }
+    Ok(())
+}
+
+/// Does what one line asks, and gives the reply to it.
+#[partial]
+#[never_panics]
+fn answer(editor: &mut Editor, line: &[u8]) -> Vec<u8>
+    requires io { inside.CanServe io.old editor.old line.now }
+    always io { specs.Own specs.Working io.log }
+    ensures io { inside.Answers io.old io.new editor.old editor.new line.now result }
+{
+    match respond(editor, line) {
+        Response::Reply(reply) => reply,
+        Response::Load(path) => load(editor, path),
+        Response::Store(path) => store(editor, &path),
+    }
+}
+
+/// Answers one line.
+#[partial]
+#[never_panics]
+fn serve(editor: &mut Editor, line: &[u8]) -> Result<(), Errno>
+    requires io { inside.CanServe io.old editor.old line.now }
+    always io { specs.Own specs.Working io.log }
+    ensures io { inside.HasServed io.old io.new editor.old editor.new line.now result }
+{
+    let mut reply = answer(editor, line);
+    reply.push(b'\n');
+    print(&reply)
+}
+
+#[partial]
+#[never_panics]
+fn run() -> Result<(), Errno>
+    requires io { [] ≡ io.old }
+    always io { specs.Own specs.Working io.log }
+    ensures io { inside.HasRun io.new result }
+{
+    let mut editor = Editor::open(Vec::new());
+    let mut line = Vec::new();
+    let mut buffer = [0; 65536];
+    loop {
+        let count = io::read(INPUT, &mut buffer)?;
+        if count == 0 {
+            return Ok(());
+        }
+        for &byte in buffer.split_at(count).0 {
+            if byte == b'\n' {
+                serve(&mut editor, &line)?;
+                line.clear();
+            } else {
+                line.push(byte);
+            }
+        }
+    }
+}
+
+#[partial]
+#[never_panics]
+fn main() -> u8
+    always io { specs.Own specs.Working io.log }
+    ensures io { specs.Exits result (specs.all_calls io.log) }
+{
+    match run() {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}

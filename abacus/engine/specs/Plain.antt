@@ -1,0 +1,72 @@
+-- Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+-- The claim again, in the words of the request. `proofs/Plain.antt` derives this from `IsReply`.
+
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Numbers.Decimal use of_integer
+from Rattle.engine.specs.Grammar use Reads, Tree, binary, literal, negative
+from Rattle.engine.specs.Meaning use in_range
+from Rattle.engine.types use Add, Divide, Multiply, Remainder, Subtract, evaluate-Op as Op
+from RattleGenerated.Prelude use None, Option, Some
+from RattleIntegers.Integer use eqb_ℤ, neg_ℤ, pos, ℤ, ◌%ℤ◌, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌/ℤ◌
+from std.Bool use cond, true
+from std.List use List
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+from text.TextBytes use bytes
+
+-- Ordinary arithmetic with no limit on size. There is no value if something is divided by zero.
+abbrev pub exact : Op → ℤ → ℤ → Option ℤ
+exact Add a b = Some (a +ℤ b)
+exact Subtract a b = Some (a -ℤ b)
+exact Multiply a b = Some (a *ℤ b)
+exact Divide a b = cond (eqb_ℤ b (pos 0)) None (Some (a /ℤ b))
+exact Remainder a b = cond (eqb_ℤ b (pos 0)) None (Some (a %ℤ b))
+
+abbrev pub exact_both : Op → Option ℤ → Option ℤ → Option ℤ
+exact_both op (Some a) (Some b) = exact op a b
+exact_both op (Some _) None = None
+exact_both op None _ = None
+
+abbrev pub opposite : Option ℤ → Option ℤ
+opposite (Some a) = Some (neg_ℤ a)
+opposite None = None
+
+abbrev pub value : Tree → Option ℤ
+value (literal n) = Some n
+value (negative x) = opposite (value x)
+value (binary op x y) = exact_both op (value x) (value y)
+
+abbrev pub IsSmall : Option ℤ → Type 0
+IsSmall (Some n) = in_range n ≡ true
+IsSmall None = Unit {0}
+
+-- Every number in it, and the value of every step, is from -2^63 to 2^63 - 1.
+abbrev pub EveryStepFits : Tree → Type 0
+EveryStepFits (literal n) = IsSmall (Some n)
+EveryStepFits (negative x) = EveryStepFits x × IsSmall (value (negative x))
+EveryStepFits (binary op x y) = EveryStepFits x × EveryStepFits y × IsSmall (value (binary op x y))
+
+pub record InPlainWords (line reply : List ℕ) : Type 0 where
+  pub answer : (tree : Tree) (n : ℤ)
+      → Reads line tree
+      → EveryStepFits tree
+      → value tree ≡ Some n
+      → reply ≡ of_integer n
+  pub too_large : (tree : Tree) (n : ℤ)
+      → Reads line tree
+      → ¬ EveryStepFits tree
+      → value tree ≡ Some n
+      → reply ≡ bytes "Error: too large"
+  pub divide_by_zero : (tree : Tree)
+      → Reads line tree
+      → EveryStepFits tree
+      → value tree ≡ None
+      → reply ≡ bytes "Error: divide by zero"
+  -- If both go wrong, `Meaning` picks the one that comes first.
+  pub both : (tree : Tree)
+      → Reads line tree
+      → ¬ EveryStepFits tree
+      → value tree ≡ None
+      → (reply ≡ bytes "Error: too large") ⊎ (reply ≡ bytes "Error: divide by zero")
+  pub cannot_read : ((tree : Tree) → ¬ Reads line tree) → reply ≡ bytes "Error: cannot read"

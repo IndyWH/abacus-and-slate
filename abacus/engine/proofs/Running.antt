@@ -1,0 +1,159 @@
+-- Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+-- `run` gives the value of whatever tree the tokens fit, and gives nothing if they fit none.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌
+from Rattle.engine.crate.proofs.Splitting use all_cut_down, cut_down
+use Rattle.engine.specs.Grammar as grammar
+from Rattle.engine.specs.Grammar use Fits, Kind, Tree, binary, factor, product, sum
+use Rattle.engine.specs.Machine as machine
+from Rattle.engine.specs.Machine use
+    at, capped, close, end_at, finish, fresh, last_of, leave, run, start, step
+from Rattle.engine.specs.Meaning use checked, combine, evaluate, in_range, negate
+from Rattle.engine.types use
+    Add, After, Close, Divide, Empty, Left, Minus, Multiply, Negated, Number, Open, Operand, Plus, Rem,
+    Remainder, Slash, Star, Subtract, evaluate-Level as Level, evaluate-Op as Op,
+    evaluate-Outcome as Outcome, evaluate-Place as Place, evaluate-State as State,
+    evaluate-Waiting as Waiting, tokens-Token as Token
+from RattleGenerated.Prelude use None, Option, Some
+from RattleIntegers.Integer use neg_ℤ, pos
+from native.Bool use ltb
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+cut_apart : (a b : List Token) → all_cut_down (a ++ b) ≡ all_cut_down a ++ all_cut_down b
+cut_apart [] b = refl
+cut_apart (token ∷ a) b = ap (cut_down token ∷◌) (cut_apart a b)
+
+-- A number that is cut down is too large before and after.
+same_if_capped : (negative : Bool) (n : ℕ) → machine.literal negative (capped n) ≡ machine.literal negative n
+same_if_capped negative n = go (ltb n 9223372036854775809) refl
+  where
+    far : (negative : Bool) (m : ℕ) → 9223372036854775808 < m → machine.literal negative m ≡ machine.literal negative 9223372036854775809
+    far true zero many = absurd (omega only many)
+    far true (suc m) many = grind
+    far false m many = grind
+    go : (b : Bool) → ltb n 9223372036854775809 ≡ b
+        → machine.literal negative (cond b n 9223372036854775809) ≡ machine.literal negative n
+    go true _ = refl
+    go false is = sym (far negative n grind)
+
+pub last_is : (outer : List Level) (here : Level) → last_of (outer ++ [ here ]) ≡ Some (outer, here)
+last_is [] here = refl
+last_is (first ∷ outer) here =
+    ap
+      (λ (it : Option (List Level × Level)).
+        elim it [
+          | Some (before, last) ↦ Some (first ∷ before, last)
+          | None ↦ Some ([], first)
+        ])
+      (last_is outer here)
+
+-- ---- Tokens that fit run to their tree's value
+
+abbrev level : Waiting → Waiting → Bool → Level
+level s p negative = record { sum = s; product = p; negative = negative }
+
+abbrev Runs : Kind → List Token → Tree → Type 0
+Runs factor a x =
+    (outer : List Level) (here : Level) (rest : List Token)
+    → run (at outer here Operand) (all_cut_down a ++ rest) ≡ run (at outer here (After (evaluate x))) rest
+Runs product a x =
+    (p : Waiting) × (v : Outcome) × (finish p v ≡ evaluate x)
+    × ((outer : List Level) (s : Waiting) (negative : Bool) (rest : List Token)
+      → run (at outer (level s Empty negative) Operand) (all_cut_down a ++ rest)
+        ≡ run (at outer (level s p negative) (After v)) rest)
+Runs sum a x =
+    (s : Waiting) × (p : Waiting) × (v : Outcome) × (finish s (finish p v) ≡ evaluate x)
+    × ((outer : List Level) (negative : Bool) (rest : List Token)
+      → run (at outer (fresh negative) Operand) (all_cut_down a ++ rest)
+        ≡ run (at outer (level s p negative) (After v)) rest)
+
+split_at : (state : State) (a : List Token) (token : Token) (b rest : List Token)
+    → run state (all_cut_down (a ++ token ∷ b) ++ rest)
+      ≡ run state (all_cut_down a ++ cut_down token ∷ (all_cut_down b ++ rest))
+split_at state a token b rest =
+    ap (run state) (ap (◌++ rest) (cut_apart a (token ∷ b)) ∙ append_assoc (all_cut_down a) _ rest)
+
+leaves : (value : Outcome) (outer : List Level) (here : Level) (rest : List Token)
+    → elim (leave value (last_of (outer ++ [ here ]))) [ Some after ↦ run after rest | None ↦ None ]
+      ≡ run (at outer here (After value)) rest
+leaves value outer here rest =
+    ap
+      (λ (it : Option (List Level × Level)).
+        elim (leave value it) [ Some after ↦ run after rest | None ↦ None ])
+      (last_is outer here)
+
+next_factor : (op : Op) (token : Token) (a b : List Token) (x y : Tree)
+    → ((outer : List Level) (here : Level) (v : Outcome) (rest : List Token)
+      → run (at outer here (After v)) (cut_down token ∷ rest)
+        ≡ run (at outer (machine.product_operator here v op) Operand) rest)
+    → Runs product a x
+    → Runs factor b y
+    → Runs product (a ++ token ∷ b) (binary op x y)
+next_factor op token a b x y steps (p, v, is, runs) then =
+    (Left (finish p v) op, evaluate y, ap (λ left. combine op left (evaluate y)) is,
+      λ outer s negative rest.
+        split_at (at outer (level s Empty negative) Operand) a token b rest
+        ∙ runs outer s negative (cut_down token ∷ (all_cut_down b ++ rest))
+        ∙ steps outer (level s p negative) v (all_cut_down b ++ rest)
+        ∙ then outer (level s (Left (finish p v) op) negative) rest)
+
+next_product : (op : Op) (token : Token) (a b : List Token) (x y : Tree)
+    → ((outer : List Level) (here : Level) (v : Outcome) (rest : List Token)
+      → run (at outer here (After v)) (cut_down token ∷ rest)
+        ≡ run (at outer (machine.sum_operator here v op) Operand) rest)
+    → Runs sum a x
+    → Runs product b y
+    → Runs sum (a ++ token ∷ b) (binary op x y)
+next_product op token a b x y steps (s, p, v, is, runs) (q, w, then_is, then) =
+    (Left (finish s (finish p v)) op, q, w, (λ i. combine op (is i) (then_is i)),
+      λ outer negative rest.
+        split_at (at outer (fresh negative) Operand) a token b rest
+        ∙ runs outer negative (cut_down token ∷ (all_cut_down b ++ rest))
+        ∙ steps outer (level s p negative) v (all_cut_down b ++ rest)
+        ∙ then outer (Left (finish s (finish p v)) op) negative rest)
+
+in_brackets : (a : List Token) (x : Tree)
+    → Runs sum a x
+    → (negative : Bool) (outer : List Level) (here : Level) (rest : List Token)
+    → run (at (outer ++ [ here ]) (fresh negative) Operand) (all_cut_down (a ++ [ Close ]) ++ rest)
+      ≡ run (at outer here (After (cond negative (negate (evaluate x)) (evaluate x)))) rest
+in_brackets a x (s, p, v, is, runs) negative outer here rest =
+    split_at (at (outer ++ [ here ]) (fresh negative) Operand) a Close [] rest
+    ∙ runs (outer ++ [ here ]) negative (Close ∷ rest)
+    ∙ leaves (close (level s p negative) v) outer here rest
+    ∙ ap (λ value. run (at outer here (After (cond negative (negate value) value))) rest) is
+
+fitting_runs : (kind : Kind) (a : List Token) (x : Tree) → Fits kind a x → Runs kind a x
+fitting_runs _ _ _ (grammar.number n) =
+    λ outer here rest. ap (λ v. run (at outer here (After v)) rest) (same_if_capped false n)
+fitting_runs _ _ _ (grammar.minus_number n) =
+    λ outer here rest. ap (λ v. run (at outer here (After v)) rest) (same_if_capped true n)
+fitting_runs _ _ _ (grammar.brackets a x it) = in_brackets a x (fitting_runs sum a x it) false
+fitting_runs _ _ _ (grammar.minus_brackets a x it) = in_brackets a x (fitting_runs sum a x it) true
+fitting_runs _ _ _ (grammar.one_factor a x it) =
+    (Empty, evaluate x, refl,
+      λ outer s negative rest. fitting_runs factor a x it outer (level s Empty negative) rest)
+fitting_runs _ _ _ (grammar.times a b x y left right) =
+    next_factor Multiply Star a b x y (λ _ _ _ _. refl) (fitting_runs product a x left) (fitting_runs factor b y right)
+fitting_runs _ _ _ (grammar.over a b x y left right) =
+    next_factor Divide Slash a b x y (λ _ _ _ _. refl) (fitting_runs product a x left) (fitting_runs factor b y right)
+fitting_runs _ _ _ (grammar.modulo a b x y left right) =
+    next_factor Remainder Rem a b x y (λ _ _ _ _. refl) (fitting_runs product a x left) (fitting_runs factor b y right)
+fitting_runs _ _ _ (grammar.one_product a x it) =
+    let (p, v, is, runs) = fitting_runs product a x it in
+    (Empty, p, v, is, λ outer negative rest. runs outer Empty negative rest)
+fitting_runs _ _ _ (grammar.add a b x y left right) =
+    next_product Add Plus a b x y (λ _ _ _ _. refl) (fitting_runs sum a x left) (fitting_runs product b y right)
+fitting_runs _ _ _ (grammar.subtract a b x y left right) =
+    next_product Subtract Minus a b x y (λ _ _ _ _. refl) (fitting_runs sum a x left) (fitting_runs product b y right)
+
+pub runs_to_value : (tokens : List Token) (tree : Tree)
+    → Fits sum tokens tree
+    → run start (all_cut_down tokens) ≡ Some (evaluate tree)
+runs_to_value tokens tree fits =
+    let (s, p, v, is, runs) = fitting_runs sum tokens tree fits in
+    ap (run start) (sym (append-nil (all_cut_down tokens))) ∙ runs [] false [] ∙ ap Some is

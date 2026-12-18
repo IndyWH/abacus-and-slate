@@ -1,0 +1,76 @@
+// Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The replies, as text.
+
+use crate::document::{Cell, Marks};
+use crate::markdown::Problem;
+
+ghost { use Rattle.editor_core.specs.Commands as commands };
+
+fn push_escaped(reply: &mut Vec<u8>, text: &[u8])
+    ensures { reply.new ≡ reply.old ++ commands.escape text.now }
+{
+    for &byte in text {
+        if byte == b'\n' {
+            reply.push(b'\\');
+            reply.push(b'n');
+        } else if byte == b'\\' {
+            reply.push(b'\\');
+            reply.push(b'\\');
+        } else {
+            reply.push(byte);
+        }
+    }
+}
+
+fn mark_byte(marks: Marks) -> u8
+    ensures { result ≡ commands.mark_byte marks }
+{
+    if marks.bold {
+        if marks.italic { b'x' } else { b'b' }
+    } else {
+        if marks.italic { b'i' } else { b'-' }
+    }
+}
+
+/// Appends one byte for each character, and gives their text.
+fn push_marks(reply: &mut Vec<u8>, cells: &[Cell]) -> String
+    ensures marks { reply.new ≡ reply.old ++ specs.map commands.marks_in cells.now }
+    ensures text { result ≡ specs.encode_all (specs.map commands.letter_in cells.now) }
+{
+    let mut text = String::new();
+    for &cell in cells {
+        reply.push(mark_byte(cell.marks));
+        text.push(cell.letter);
+    }
+    text
+}
+
+pub fn shown(cells: &[Cell]) -> Vec<u8>
+    ensures { result ≡ commands.shown cells.now }
+{
+    let mut reply = Vec::from(b"document ");
+    let text = push_marks(&mut reply, cells);
+    reply.push(b' ');
+    push_escaped(&mut reply, text.as_bytes());
+    reply
+}
+
+pub fn refused(error: usize) -> Vec<u8>
+    ensures { result ≡ commands.refused error }
+{
+    let mut reply = Vec::from(b"error: Linux refused, number ");
+    let number = error.to_string().into_bytes();
+    reply.extend_from_slice(&number);
+    reply
+}
+
+pub fn explain(problem: Problem) -> Vec<u8>
+    ensures { result ≡ commands.explain problem }
+{
+    match problem {
+        Problem::NotText => Vec::from(b"error: the file is not text in UTF-8"),
+        Problem::TooManyStars => Vec::from(b"error: the file has more than three stars in a row"),
+        Problem::Unclosed => Vec::from(b"error: the file has a bold or italic that never ends"),
+    }
+}

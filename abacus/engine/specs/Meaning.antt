@@ -1,0 +1,53 @@
+-- Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+-- What a tree is worth. All arithmetic is on the unbounded integers, and each step's value is then
+-- checked against the signed 64-bit range. The first step to fail, from left to right, decides the error.
+
+from Prim.Native.Nat use ℕ, ◌-◌, ◌^◌
+from Rattle.core.specs.Numbers.Decimal use of_integer
+from Rattle.engine.specs.Grammar use Tree, binary, literal, negative
+from Rattle.engine.types use
+    Add, Answer, Divide, DivideByZero, Multiply, Remainder, Subtract, TooLarge, evaluate-Op as Op,
+    evaluate-Outcome as Outcome
+from RattleIntegers.Integer use
+    eqb_ℤ, leb_ℤ, neg_ℤ, negsuc, pos, ℤ, ◌%ℤ◌, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌/ℤ◌
+from std.Bool use Bool, cond, ◌&&◌
+from std.List use List
+from text.TextBytes use bytes
+
+-- From -2^63 to 2^63 - 1.
+abbrev pub in_range : ℤ → Bool
+in_range n = leb_ℤ (negsuc (2 ^ 63 - 1)) n && leb_ℤ n (pos (2 ^ 63 - 1))
+
+abbrev pub checked : ℤ → Outcome
+checked n = cond (in_range n) (Answer n) TooLarge
+
+-- `/ℤ` rounds toward zero, and `%ℤ` is what it leaves over.
+abbrev pub apply : Op → ℤ → ℤ → Outcome
+apply Add a b = checked (a +ℤ b)
+apply Subtract a b = checked (a -ℤ b)
+apply Multiply a b = checked (a *ℤ b)
+apply Divide a b = cond (eqb_ℤ b (pos 0)) DivideByZero (checked (a /ℤ b))
+apply Remainder a b = cond (eqb_ℤ b (pos 0)) DivideByZero (checked (a %ℤ b))
+
+abbrev pub combine : Op → Outcome → Outcome → Outcome
+combine op (Answer a) (Answer b) = apply op a b
+combine op (Answer a) TooLarge = TooLarge
+combine op (Answer a) DivideByZero = DivideByZero
+combine op TooLarge _ = TooLarge
+combine op DivideByZero _ = DivideByZero
+
+abbrev pub negate : Outcome → Outcome
+negate (Answer a) = checked (neg_ℤ a)
+negate TooLarge = TooLarge
+negate DivideByZero = DivideByZero
+
+abbrev pub evaluate : Tree → Outcome
+evaluate (literal n) = checked n
+evaluate (negative x) = negate (evaluate x)
+evaluate (binary op x y) = combine op (evaluate x) (evaluate y)
+
+abbrev pub show : Outcome → List ℕ
+show (Answer n) = of_integer n
+show TooLarge = bytes "Error: too large"
+show DivideByZero = bytes "Error: divide by zero"

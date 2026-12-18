@@ -1,0 +1,61 @@
+-- Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+-- When a line starts with a word.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Rattle.editor_core.specs.Commands use strip
+from RattleGenerated.Prelude use None, Option, Some
+from native.Bool use eqb
+from native.List use drop, length, take, take-append-drop, take_left
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub strips : (word rest : List ℕ) → strip word (word ++ rest) ≡ Some rest
+strips [] rest = refl
+strips (a ∷ word) rest =
+    let same : eqb a a ≡ true = grind in
+    ap (λ b. cond b (strip word (word ++ rest)) None) same ∙ strips word rest
+
+-- `where` functions can't call back, so what follows takes the rest of its proof as an argument.
+one_less : (a b : ℕ) (word line rest : List ℕ) (same : Bool)
+    → eqb a b ≡ same
+    → cond same (strip word line) None ≡ Some rest
+    → (strip word line ≡ Some rest → line ≡ word ++ rest)
+    → b ∷ line ≡ a ∷ (word ++ rest)
+one_less a b word line rest true test found later =
+    let same : b ≡ a = grind only test in
+    λ i. same i ∷ later found i
+one_less _ _ _ _ _ false _ nothing _ = absurd (cc only nothing)
+
+pub stripped : (word line rest : List ℕ) → strip word line ≡ Some rest → line ≡ word ++ rest
+stripped [] line rest is = cc only is
+stripped (a ∷ word) [] rest is = absurd (cc only is)
+stripped (a ∷ word) (b ∷ line) rest is =
+    one_less a b word line rest (eqb a b) refl is (stripped word line rest)
+
+either_none : (same : Bool) (found : Option (List ℕ)) → found ≡ None → cond same found None ≡ None
+either_none true _ is = is
+either_none false _ _ = refl
+
+pub too_short : (word line : List ℕ) → length line < length word → strip word line ≡ None
+too_short [] line short = absurd omega
+too_short (_ ∷ _) [] _ = refl
+too_short (a ∷ word) (b ∷ line) short = either_none (eqb a b) _ (too_short word line omega)
+
+-- Whether the line's start is the word decides it.
+pub other_start : (word line : List ℕ) → ¬ (take (length word) line ≡ word) → strip word line ≡ None
+other_start word line differs = go (strip word line) refl
+  where
+    go : (found : Option (List ℕ)) → strip word line ≡ found → found ≡ None
+    go None _ = refl
+    go (Some rest) is =
+        absurd (differs (ap (take (length word)) (stripped word line rest is) ∙ take_left word rest))
+
+pub same_start : (word line : List ℕ)
+    → length word ≤ length line
+    → take (length word) line ≡ word
+    → strip word line ≡ Some (drop (length word) line)
+same_start word line _ same =
+    ap (strip word) (sym (take-append-drop (length word) line) ∙ ap (◌++ drop (length word) line) same)
+    ∙ strips word (drop (length word) line)

@@ -1,0 +1,205 @@
+// Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! What a line of input asks for.
+
+use crate::document::{Edit, Mark, Marks};
+use crate::markdown::decode;
+
+ghost { use Rattle.editor_core.specs.Commands as commands };
+
+#[derive(Drop)]
+pub enum Command {
+    Apply(Edit),
+    Undo,
+    Redo,
+    Show,
+    Open(Vec<u8>),
+    Save(Vec<u8>),
+}
+
+/// What follows the word, if the line starts with it.
+fn strip(word: &[u8], line: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ commands.strip word.now line.now }
+{
+    if line.len() < word.len() {
+        return None;
+    }
+    let (start, rest) = line.split_at(word.len());
+    if start == word { Some(rest.to_vec()) } else { None }
+}
+
+/// What stands before the first space, and what stands after it.
+fn cut(text: &[u8]) -> (Vec<u8>, Vec<u8>)
+    ensures { result ≡ commands.cut text.now }
+{
+    let mut word = Vec::new();
+    let mut rest = Vec::new();
+    let mut is_past = false;
+    for &byte in text {
+        if is_past {
+            rest.push(byte);
+        } else if byte == b' ' {
+            is_past = true;
+        } else {
+            word.push(byte);
+        }
+    }
+    (word, rest)
+}
+
+fn number(text: &[u8]) -> Option<usize>
+    ensures { result ≡ commands.number text.now }
+{
+    if text.len() == 0 {
+        return None;
+    }
+    let mut so_far = 0;
+    for &byte in text {
+        if !(b'0' <= byte && byte <= b'9') || so_far >= 100_000_000_000_000_000 {
+            return None;
+        }
+        so_far = so_far * 10 + (byte - b'0') as usize;
+    }
+    Some(so_far)
+}
+
+fn unescape(text: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ commands.unescape text.now }
+{
+    let mut plain = Vec::new();
+    let mut after_backslash = false;
+    for &byte in text {
+        if after_backslash {
+            if byte == b'n' {
+                plain.push(b'\n');
+            } else if byte == b'\\' {
+                plain.push(b'\\');
+            } else {
+                return None;
+            }
+            after_backslash = false;
+        } else if byte == b'\\' {
+            after_backslash = true;
+        } else {
+            plain.push(byte);
+        }
+    }
+    if after_backslash { None } else { Some(plain) }
+}
+
+fn insertion(marks: Marks, rest: &[u8]) -> Option<Command>
+    ensures { result ≡ commands.insertion marks rest.now }
+{
+    let (at, text) = cut(rest);
+    let at = number(&at)?;
+    let text = unescape(&text)?;
+    let letters = decode(&text)?;
+    Some(Command::Apply(Edit::Insert(at, marks, letters)))
+}
+
+fn range(rest: &[u8]) -> Option<(usize, usize)>
+    ensures { (make : _) → commands.range make rest.now ≡ commands.then result λ both. Some (make both.0 both.1) }
+{
+    let (from, to) = cut(rest);
+    let from = number(&from)?;
+    let to = number(&to)?;
+    Some((from, to))
+}
+
+fn deletion(rest: &[u8]) -> Option<Command>
+    ensures { result ≡ commands.range commands.deletion rest.now }
+{
+    let (from, to) = range(rest)?;
+    Some(Command::Apply(Edit::Delete(from, to)))
+}
+
+fn setting(mark: Mark, on: bool, rest: &[u8]) -> Option<Command>
+    ensures { result ≡ commands.range (commands.setting mark on) rest.now }
+{
+    let (from, to) = range(rest)?;
+    Some(Command::Apply(Edit::SetMark(mark, on, from, to)))
+}
+
+fn alone(command: Command, rest: &[u8]) -> Option<Command>
+    ensures { result ≡ commands.alone command rest.now }
+{
+    if rest.len() == 0 { Some(command) } else { None }
+}
+
+fn parse_edit(line: &[u8]) -> Option<Command>
+    ensures { result ≡ commands.parse_edit line.now }
+{
+    if let Some(rest) = strip(b"insert plain ", line) {
+        return insertion(Marks { bold: false, italic: false }, &rest);
+    }
+    if let Some(rest) = strip(b"insert bold ", line) {
+        return insertion(Marks { bold: true, italic: false }, &rest);
+    }
+    if let Some(rest) = strip(b"insert italic ", line) {
+        return insertion(Marks { bold: false, italic: true }, &rest);
+    }
+    if let Some(rest) = strip(b"insert both ", line) {
+        return insertion(Marks { bold: true, italic: true }, &rest);
+    }
+    if let Some(rest) = strip(b"delete ", line) {
+        return deletion(&rest);
+    }
+    None
+}
+
+fn parse_set(line: &[u8]) -> Option<Command>
+    ensures { result ≡ commands.parse_set line.now }
+{
+    if let Some(rest) = strip(b"set bold on ", line) {
+        return setting(Mark::Bold, true, &rest);
+    }
+    if let Some(rest) = strip(b"set bold off ", line) {
+        return setting(Mark::Bold, false, &rest);
+    }
+    if let Some(rest) = strip(b"set italic on ", line) {
+        return setting(Mark::Italic, true, &rest);
+    }
+    if let Some(rest) = strip(b"set italic off ", line) {
+        return setting(Mark::Italic, false, &rest);
+    }
+    None
+}
+
+fn parse_other(line: &[u8]) -> Option<Command>
+    ensures { result ≡ commands.parse_other line.now }
+{
+    if let Some(rest) = strip(b"undo", line) {
+        return alone(Command::Undo, &rest);
+    }
+    if let Some(rest) = strip(b"redo", line) {
+        return alone(Command::Redo, &rest);
+    }
+    if let Some(rest) = strip(b"show", line) {
+        return alone(Command::Show, &rest);
+    }
+    if let Some(rest) = strip(b"open ", line) {
+        return match unescape(&rest) {
+            Some(path) => Some(Command::Open(path)),
+            None => None,
+        };
+    }
+    if let Some(rest) = strip(b"save ", line) {
+        return match unescape(&rest) {
+            Some(path) => Some(Command::Save(path)),
+            None => None,
+        };
+    }
+    None
+}
+
+pub fn parse(line: &[u8]) -> Option<Command>
+    ensures { result ≡ commands.parse line.now }
+{
+    if let Some(command) = parse_edit(line) {
+        return Some(command);
+    }
+    if let Some(command) = parse_set(line) {
+        return Some(command);
+    }
+    parse_other(line)
+}

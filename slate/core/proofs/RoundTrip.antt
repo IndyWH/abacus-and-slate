@@ -1,0 +1,148 @@
+-- Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+-- Claim 6: reading what was written gives the same document. Also, a text on a command line comes out the same.
+
+from Prim.Native.Nat use ℕ
+from Rattle.editor_core.crate.proofs.Characters use decode_encode
+from Rattle.core.specs.Text.Utf8 use AreScalars, IsScalar
+from Rattle.editor_core.specs.Claims use AreCharacters, Claim6, ClaimLines
+from Rattle.editor_core.specs.Commands use escape, escape_byte, letter_in, put_first, unescape, unescape_after
+from Rattle.editor_core.specs.Document use Document, cell
+from Rattle.editor_core.specs.Markdown use
+    ReadResult, before, differs, escaped, needs_escape, plain, read_after, read_letters, stars, switched, write, write_after
+from Rattle.editor_core.types use document-Cell as Cell, document-Marks as Marks
+from RattleGenerated.Prelude use None, Ok, Option, Some
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], append_assoc, map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Reading the stars counts them, and the count leads to the new marks.
+abbrev Counted : (old new : Marks) (rest : List ℕ) → Type 0
+Counted old new rest =
+    (count : ℕ)
+    × (read_after old 0 false (stars old new ++ rest) ≡ read_after old count false rest)
+    × (switched old count ≡ new)
+
+abbrev of_two : Bool → Bool → Marks
+of_two bold italic = record { bold = bold; italic = italic }
+
+counts : (a b c d : Bool) (rest : List ℕ) → Counted (of_two a b) (of_two c d) rest
+counts true true true true _ = (0, refl, refl)
+counts true true true false _ = (1, refl, refl)
+counts true true false true _ = (2, refl, refl)
+counts true true false false _ = (3, refl, refl)
+counts true false true true _ = (1, refl, refl)
+counts true false true false _ = (0, refl, refl)
+counts true false false true _ = (3, refl, refl)
+counts true false false false _ = (2, refl, refl)
+counts false true true true _ = (2, refl, refl)
+counts false true true false _ = (3, refl, refl)
+counts false true false true _ = (0, refl, refl)
+counts false true false false _ = (1, refl, refl)
+counts false false true true _ = (3, refl, refl)
+counts false false true false _ = (2, refl, refl)
+counts false false false true _ = (1, refl, refl)
+counts false false false false _ = (0, refl, refl)
+
+-- One character, with a backslash if it needs one.
+one_letter : (marks : Marks) (count letter : ℕ) (rest : List ℕ)
+    → read_after marks count false (escaped letter ++ rest)
+      ≡ before [ cell (switched marks count) letter ] (read_after (switched marks count) 0 false rest)
+one_letter marks count letter rest = go (eqb letter 42) (eqb letter 92) refl refl
+  where
+    go : (a b : Bool) → eqb letter 42 ≡ a → eqb letter 92 ≡ b
+        → read_after marks count false (escaped letter ++ rest)
+          ≡ before [ cell (switched marks count) letter ] (read_after (switched marks count) 0 false rest)
+    go true _ star _ =
+        let is : 42 ≡ letter = grind only star in
+        subst
+          (λ it. read_after marks count false (escaped it ++ rest)
+            ≡ before [ cell (switched marks count) it ] (read_after (switched marks count) 0 false rest))
+          is refl
+    go false true _ slash =
+        let is : 92 ≡ letter = grind only slash in
+        subst
+          (λ it. read_after marks count false (escaped it ++ rest)
+            ≡ before [ cell (switched marks count) it ] (read_after (switched marks count) 0 false rest))
+          is refl
+    go false false no_star no_slash = rw (no_star, no_slash, no_star, no_slash) refl
+
+comes_back : (marks : Marks) (document : Document)
+    → read_after marks 0 false (write_after marks document) ≡ Ok document
+comes_back marks [] = at_end marks.bold marks.italic
+  where
+    at_end : (a b : Bool) → read_after (of_two a b) 0 false (stars (of_two a b) plain) ≡ Ok []
+    at_end true true = refl
+    at_end true false = refl
+    at_end false true = refl
+    at_end false false = refl
+comes_back marks (it ∷ rest) =
+    let later = escaped it.letter ++ write_after it.marks rest in
+    let (count, seen, is) = counts marks.bold marks.italic it.marks.bold it.marks.italic later in
+    seen
+    ∙ one_letter marks count it.letter (write_after it.marks rest)
+    ∙ ap (λ now. before [ cell now it.letter ] (read_after now 0 false (write_after it.marks rest))) is
+    ∙ ap (before [ it ]) (comes_back it.marks rest)
+
+-- ---- What is written is made of characters.
+
+joined : (a b : List ℕ) → AreScalars a → AreScalars b → AreScalars (a ++ b)
+joined [] b _ of_b = of_b
+joined (c ∷ a) b of_a of_b = (of_a.0, joined a b of_a.1 of_b)
+
+a_star : IsScalar 42
+a_star = inl omega
+
+a_backslash : IsScalar 92
+a_backslash = inl omega
+
+of_stars : (old new : Marks) → AreScalars (stars old new)
+of_stars old new =
+    let bold = differs old.bold new.bold in
+    let italic = differs old.italic new.italic in
+    joined (cond bold [ 42, 42 ] []) (cond italic [ 42 ] []) (either bold [ 42, 42 ] (a_star, (a_star, tt)))
+      (either italic [ 42 ] (a_star, tt))
+  where
+    either : (b : Bool) (some_stars : List ℕ) → AreScalars some_stars → AreScalars (cond b some_stars [])
+    either true _ are = are
+    either false _ _ = tt
+
+of_escaped : (letter : ℕ) → IsScalar letter → AreScalars (escaped letter)
+of_escaped letter is = go (needs_escape letter)
+  where
+    go : (b : Bool) → AreScalars (cond b [ 92, letter ] [ letter ])
+    go true = (a_backslash, (is, tt))
+    go false = (is, tt)
+
+of_written : (marks : Marks) (document : Document) → AreCharacters document → AreScalars (write_after marks document)
+of_written marks [] _ = of_stars marks plain
+of_written marks (it ∷ rest) (is, are) =
+    joined (stars marks it.marks) _ (of_stars marks it.marks)
+      (joined (escaped it.letter) _ (of_escaped it.letter is) (of_written it.marks rest are))
+
+pub claim6 : Claim6
+claim6 document are =
+    ap read_letters (decode_encode (write_after plain document) (of_written plain document are))
+    ∙ comes_back plain document
+
+-- ---- Text on a command line
+
+one_byte : (byte : ℕ) (rest : List ℕ)
+    → unescape_after false (escape_byte byte ++ rest) ≡ put_first byte (unescape_after false rest)
+one_byte byte rest = go (eqb byte 10) (eqb byte 92) refl refl
+  where
+    go : (a b : Bool) → eqb byte 10 ≡ a → eqb byte 92 ≡ b
+        → unescape_after false (escape_byte byte ++ rest) ≡ put_first byte (unescape_after false rest)
+    go true _ feed _ =
+        let is : 10 ≡ byte = grind only feed in
+        subst (λ it. unescape_after false (escape_byte it ++ rest) ≡ put_first it (unescape_after false rest)) is refl
+    go false true _ slash =
+        let is : 92 ≡ byte = grind only slash in
+        subst (λ it. unescape_after false (escape_byte it ++ rest) ≡ put_first it (unescape_after false rest)) is refl
+    go false false no_feed no_slash = rw (no_feed, no_slash, no_slash) refl
+
+pub claim_lines : ClaimLines
+claim_lines [] = refl
+claim_lines (byte ∷ rest) = one_byte byte (escape rest) ∙ ap (put_first byte) (claim_lines rest)

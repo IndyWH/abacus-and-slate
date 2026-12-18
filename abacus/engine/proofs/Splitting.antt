@@ -1,0 +1,336 @@
+-- Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+-- `split` finds the tokens that a line spells, and finds none if it spells none.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Numbers.Decimal use AreDigits, IsNumeral, value_after
+use Rattle.engine.specs.Grammar as grammar
+from Rattle.engine.specs.Grammar use IsDigit, IsSymbol, Spells, StartsWithDigit
+from Rattle.engine.specs.Machine use
+    Step, after_token, begin, begin_symbol, capped, ends, is_digit, next, prepend, split, symbol, with_digit
+from Rattle.engine.types use
+    Close, Digits, Minus, Nothing, Number, Open, Plus, R, Re, Rem, Slash, Star, tokens-Partial as Partial,
+    tokens-Token as Token
+from RattleGenerated.Prelude use None, Option, Some
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append_assoc, map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- What the engine keeps of a token: it cuts down a number that is far too large.
+abbrev pub cut_down : Token → Token
+cut_down (Number n) = Number (capped n)
+cut_down Plus = Plus
+cut_down Minus = Minus
+cut_down Star = Star
+cut_down Slash = Slash
+cut_down Rem = Rem
+cut_down Open = Open
+cut_down Close = Close
+
+abbrev pub all_cut_down : List Token → List Token
+all_cut_down [] = []
+all_cut_down (token ∷ rest) = cut_down token ∷ all_cut_down rest
+
+prepend_none : (result : Option (List Token)) → prepend [] result ≡ result
+prepend_none (Some _) = refl
+prepend_none None = refl
+
+prepend_twice : (a b : List Token) (result : Option (List Token))
+    → prepend (a ++ b) result ≡ prepend a (prepend b result)
+prepend_twice a b (Some rest) = ap Some (append_assoc a b rest)
+prepend_twice a b None = refl
+
+capped_once : (n byte : ℕ) → with_digit (capped n) byte ≡ capped (n * 10 + (byte - 48))
+capped_once n byte = grind
+
+digit_yes : (byte : ℕ) → IsDigit byte → is_digit byte ≡ true
+digit_yes byte is = grind
+
+digit_no : (byte : ℕ) → ¬ IsDigit byte → is_digit byte ≡ false
+digit_no byte is_not = go (is_digit byte) refl
+  where
+    go : (b : Bool) → is_digit byte ≡ b → is_digit byte ≡ false
+    go false is = is
+    go true is = absurd (is_not (grind, grind))
+
+is_one : (byte : ℕ) → is_digit byte ≡ true → IsDigit byte
+is_one byte is = (grind, grind)
+
+is_none : (byte : ℕ) → is_digit byte ≡ false → ¬ IsDigit byte
+is_none byte is (low, high) = grind
+
+-- ---- What a line spells is found
+
+go_on : Step → List ℕ → Option (List Token)
+go_on step rest =
+    elim step [
+      | Some (tokens, after) ↦ prepend tokens (split after rest)
+      | None ↦ None
+    ]
+
+after_number : (n : ℕ) (step : Step) (rest : List ℕ)
+    → go_on (after_token (Number n) step) rest ≡ prepend [ Number n ] (go_on step rest)
+unfolding go_on
+after_number n (Some (tokens, after)) rest = prepend_twice [ Number n ] tokens (split after rest)
+after_number n None rest = refl
+
+number_ends : (n : ℕ) (text : List ℕ)
+    → ¬ StartsWithDigit text
+    → split (Digits n) text ≡ prepend [ Number n ] (split Nothing text)
+unfolding go_on
+number_ends n [] _ = refl
+number_ends n (byte ∷ rest) is_not =
+    ap
+      (λ b.
+        go_on (cond b (Some ([], Digits (with_digit n byte))) (after_token (Number n) (begin byte))) rest)
+      (digit_no byte is_not)
+    ∙ after_number n (begin byte) rest
+
+digits_found : (digits text : List ℕ) (n : ℕ)
+    → AreDigits digits
+    → ¬ StartsWithDigit text
+    → split (Digits (capped n)) (digits ++ text)
+      ≡ prepend [ Number (capped (value_after n digits)) ] (split Nothing text)
+unfolding go_on
+digits_found [] text n _ is_not = number_ends (capped n) text is_not
+digits_found (byte ∷ digits) text n (is, are) is_not =
+    ap
+      (λ b.
+        go_on
+          (cond b (Some ([], Digits (with_digit (capped n) byte)))
+            (after_token (Number (capped n)) (begin byte)))
+          (digits ++ text))
+      (digit_yes byte is)
+    ∙ prepend_none _
+    ∙ ap (λ m. split (Digits m) (digits ++ text)) (capped_once n byte)
+    ∙ digits_found digits text (n * 10 + (byte - 48)) are is_not
+
+number_found : (digits text : List ℕ) (n : ℕ)
+    → IsNumeral digits n
+    → ¬ StartsWithDigit text
+    → split Nothing (digits ++ text) ≡ prepend [ Number (capped n) ] (split Nothing text)
+unfolding go_on
+number_found [] text n (some, _, _) _ = absurd (some refl)
+number_found (byte ∷ digits) text n (_, (is, are), value) is_not =
+    ap
+      (λ b.
+        go_on
+          (cond b (Some ([], Digits (with_digit 0 byte)))
+            (cond (eqb byte 32) (Some ([], Nothing))
+              (cond (eqb byte 114) (Some ([], R)) (begin_symbol (symbol byte)))))
+          (digits ++ text))
+      (digit_yes byte is)
+    ∙ prepend_none _
+    ∙ digits_found digits text (0 * 10 + (byte - 48)) are is_not
+    ∙ ap (λ m. prepend [ Number (capped m) ] (split Nothing text)) value
+
+symbol_found : (byte : ℕ) (token : Token) (text : List ℕ)
+    → IsSymbol byte token
+    → split Nothing (byte ∷ text) ≡ prepend [ cut_down token ] (split Nothing text)
+symbol_found _ _ text grammar.plus = refl
+symbol_found _ _ text grammar.minus = refl
+symbol_found _ _ text grammar.star = refl
+symbol_found _ _ text grammar.slash = refl
+symbol_found _ _ text grammar.open_bracket = refl
+symbol_found _ _ text grammar.close_bracket = refl
+
+pub found : (text : List ℕ) (tokens : List Token)
+    → Spells text tokens
+    → split Nothing text ≡ Some (all_cut_down tokens)
+found _ _ grammar.nothing = refl
+found _ _ (grammar.space text tokens it) = prepend_none _ ∙ found text tokens it
+found _ _ (grammar.symbol byte token text tokens is it) =
+    symbol_found byte token text is ∙ ap (prepend [ cut_down token ]) (found text tokens it)
+found _ _ (grammar.rem text tokens it) =
+    prepend_none _ ∙ prepend_none _ ∙ ap (prepend [ Rem ]) (found text tokens it)
+found _ _ (grammar.number digits n text tokens is is_not it) =
+    number_found digits text n is is_not ∙ ap (prepend [ Number (capped n) ]) (found text tokens it)
+
+-- ---- What is found is what the line spells
+
+abbrev Spelled : List ℕ → List Token → Type 0
+Spelled text found = (tokens : List Token) × Spells text tokens × (found ≡ all_cut_down tokens)
+
+abbrev Found : Partial → List ℕ → List Token → Type 0
+Found Nothing text found = Spelled text found
+Found (Digits k) text found =
+    (n : ℕ) → k ≡ capped n
+      → (digits : List ℕ) × (rest : List ℕ) × (others : List Token)
+        × (text ≡ digits ++ rest)
+        × AreDigits digits
+        × (¬ StartsWithDigit rest)
+        × Spelled rest others
+        × (found ≡ Number (capped (value_after n digits)) ∷ others)
+Found R text found =
+    (rest : List ℕ) × (others : List Token) × (text ≡ 101 ∷ 109 ∷ rest) × Spelled rest others
+    × (found ≡ Rem ∷ others)
+Found Re text found =
+    (rest : List ℕ) × (others : List Token) × (text ≡ 109 ∷ rest) × Spelled rest others
+    × (found ≡ Rem ∷ others)
+
+-- How `prepend` gave its result.
+taken_off : (tokens found : List Token) (result : Option (List Token))
+    → prepend tokens result ≡ Some found
+    → (rest : List Token) × (result ≡ Some rest) × (found ≡ tokens ++ rest)
+taken_off tokens found (Some rest) is = (rest, refl, cc only is)
+taken_off tokens found None is = absurd (cc only is)
+
+is_symbol : (byte : ℕ) (token : Token)
+    → symbol byte ≡ Some token
+    → IsSymbol byte token × (cut_down token ≡ token)
+is_symbol byte token is = by_plus (eqb byte 43) refl
+  where
+    so : (known : ℕ) (its : Token) → IsSymbol known its → cut_down its ≡ its → byte ≡ known → its ≡ token
+        → IsSymbol byte token × (cut_down token ≡ token)
+    so known its shape same at_byte at_token =
+        (subst (λ b. IsSymbol b token) (sym at_byte) (subst (IsSymbol known) at_token shape),
+          subst (λ t. cut_down t ≡ t) at_token same)
+    by_close : (b : Bool) → eqb byte 41 ≡ b → eqb byte 43 ≡ false → eqb byte 45 ≡ false → eqb byte 42 ≡ false
+        → eqb byte 47 ≡ false → eqb byte 40 ≡ false → IsSymbol byte token × (cut_down token ≡ token)
+    by_close true e a b c d f = so 41 Close grammar.close_bracket refl grind (grind_qf only (is, e, a, b, c, d, f))
+    by_close false e a b c d f = absurd (grind_qf only (is, e, a, b, c, d, f))
+    by_open : (b : Bool) → eqb byte 40 ≡ b → eqb byte 43 ≡ false → eqb byte 45 ≡ false → eqb byte 42 ≡ false
+        → eqb byte 47 ≡ false → IsSymbol byte token × (cut_down token ≡ token)
+    by_open true e a b c d = so 40 Open grammar.open_bracket refl grind (grind_qf only (is, e, a, b, c, d))
+    by_open false e a b c d = by_close (eqb byte 41) refl a b c d e
+    by_slash : (b : Bool) → eqb byte 47 ≡ b → eqb byte 43 ≡ false → eqb byte 45 ≡ false → eqb byte 42 ≡ false
+        → IsSymbol byte token × (cut_down token ≡ token)
+    by_slash true e a b c = so 47 Slash grammar.slash refl grind (grind_qf only (is, e, a, b, c))
+    by_slash false e a b c = by_open (eqb byte 40) refl a b c e
+    by_star : (b : Bool) → eqb byte 42 ≡ b → eqb byte 43 ≡ false → eqb byte 45 ≡ false
+        → IsSymbol byte token × (cut_down token ≡ token)
+    by_star true e a b = so 42 Star grammar.star refl grind (grind_qf only (is, e, a, b))
+    by_star false e a b = by_slash (eqb byte 47) refl a b e
+    by_minus : (b : Bool) → eqb byte 45 ≡ b → eqb byte 43 ≡ false → IsSymbol byte token × (cut_down token ≡ token)
+    by_minus true e a = so 45 Minus grammar.minus refl grind (grind_qf only (is, e, a))
+    by_minus false e a = by_star (eqb byte 42) refl a e
+    by_plus : (b : Bool) → eqb byte 43 ≡ b → IsSymbol byte token × (cut_down token ≡ token)
+    by_plus true e = so 43 Plus grammar.plus refl grind (grind_qf only (is, e))
+    by_plus false e = by_minus (eqb byte 45) refl e
+
+-- What a byte that begins something leaves to be found.
+data Begins (byte : ℕ) : Step → Type 0 where
+  a_digit : is_digit byte ≡ true → Begins byte (Some ([], Digits (with_digit 0 byte)))
+  a_space : byte ≡ 32 → is_digit byte ≡ false → Begins byte (Some ([], Nothing))
+  an_r : byte ≡ 114 → is_digit byte ≡ false → Begins byte (Some ([], R))
+  a_symbol : (token : Token) → IsSymbol byte token → cut_down token ≡ token → is_digit byte ≡ false
+      → Begins byte (Some ([ token ], Nothing))
+  nothing_else : Begins byte None
+
+how_it_begins : (byte : ℕ) → Begins byte (begin byte)
+how_it_begins byte = by_digit (is_digit byte) refl
+  where
+    by_symbol : (it : Option Token) → symbol byte ≡ it → is_digit byte ≡ false → Begins byte (begin_symbol it)
+    by_symbol (Some token) e nay = let (shape, same) = is_symbol byte token e in a_symbol token shape same nay
+    by_symbol None e nay = nothing_else
+    by_r : (b : Bool) → eqb byte 114 ≡ b → is_digit byte ≡ false
+        → Begins byte (cond b (Some ([], R)) (begin_symbol (symbol byte)))
+    by_r true e nay = an_r grind nay
+    by_r false e nay = by_symbol (symbol byte) refl nay
+    by_space : (b : Bool) → eqb byte 32 ≡ b → is_digit byte ≡ false
+        → Begins byte
+          (cond b (Some ([], Nothing)) (cond (eqb byte 114) (Some ([], R)) (begin_symbol (symbol byte))))
+    by_space true e nay = a_space grind nay
+    by_space false e nay = by_r (eqb byte 114) refl nay
+    by_digit : (b : Bool) → is_digit byte ≡ b
+        → Begins byte
+          (cond b (Some ([], Digits (with_digit 0 byte)))
+            (cond (eqb byte 32) (Some ([], Nothing))
+              (cond (eqb byte 114) (Some ([], R)) (begin_symbol (symbol byte)))))
+    by_digit true e = a_digit e
+    by_digit false e = by_space (eqb byte 32) refl e
+
+-- A byte begins a token, given that the rest is spelled right.
+spelled_by : (byte : ℕ) (rest : List ℕ) (step : Step) (all : List Token)
+    → Begins byte step
+    → ((partial : Partial) (others : List Token) → split partial rest ≡ Some others → Found partial rest others)
+    → go_on step rest ≡ Some all
+    → Spelled (byte ∷ rest) all
+unfolding go_on
+spelled_by byte rest _ all (a_digit is) later e =
+    let (others, found_is, all_is) = taken_off [] all (split (Digits (with_digit 0 byte)) rest) e in
+    let (digits, text, tokens, splits, are, is_not, (inner, spells, inner_is), others_is) =
+      later (Digits (with_digit 0 byte)) others found_is (0 * 10 + (byte - 48)) refl in
+    (Number (value_after (0 * 10 + (byte - 48)) digits) ∷ inner,
+      subst (λ t. Spells (byte ∷ t) (Number (value_after (0 * 10 + (byte - 48)) digits) ∷ inner)) (sym splits)
+        (grammar.number (byte ∷ digits) _ text inner ((λ nay. absurd (cc only nay)), (is_one byte is, are), refl) is_not spells),
+      all_is ∙ others_is ∙ ap (Number (capped (value_after (0 * 10 + (byte - 48)) digits)) ∷◌) inner_is)
+spelled_by byte rest _ all (a_space is _) later e =
+    let (others, found_is, all_is) = taken_off [] all (split Nothing rest) e in
+    let (inner, spells, inner_is) = later Nothing others found_is in
+    (inner, subst (λ b. Spells (b ∷ rest) inner) (sym is) (grammar.space rest inner spells), all_is ∙ inner_is)
+spelled_by byte rest _ all (an_r is _) later e =
+    let (others, found_is, all_is) = taken_off [] all (split R rest) e in
+    let (text, tokens, rest_is, (inner, spells, inner_is), others_is) = later R others found_is in
+    (Rem ∷ inner,
+      subst (λ t. Spells t (Rem ∷ inner)) (λ i. sym is i ∷ sym rest_is i) (grammar.rem text inner spells),
+      all_is ∙ others_is ∙ ap (Rem ∷◌) inner_is)
+spelled_by byte rest _ all (a_symbol token shape same _) later e =
+    let (others, found_is, all_is) = taken_off [ token ] all (split Nothing rest) e in
+    let (inner, spells, inner_is) = later Nothing others found_is in
+    (token ∷ inner, grammar.symbol byte token rest inner shape spells,
+      all_is ∙ λ i. sym same i ∷ inner_is i)
+spelled_by byte rest _ all nothing_else later e = absurd (cc only e)
+
+pub spelled : (text : List ℕ) (partial : Partial) (all : List Token)
+    → split partial text ≡ Some all
+    → Found partial text all
+unfolding go_on
+spelled [] Nothing all e = ([], grammar.nothing, cc only e)
+spelled [] (Digits k) all e =
+    λ n is.
+      ([], [], [], refl, tt, (λ nay. nay), ([], grammar.nothing, refl),
+        (let one : [ Number k ] ≡ all = cc only e in sym one ∙ ap (λ m. [ Number m ]) is))
+spelled [] R all e = absurd (cc only e)
+spelled [] Re all e = absurd (cc only e)
+spelled (byte ∷ rest) Nothing all e = spelled_by byte rest (begin byte) all (how_it_begins byte) (spelled rest) e
+spelled (byte ∷ rest) (Digits k) all e = λ n k_is. go n k_is (spelled rest) (is_digit byte) refl e
+  where
+    go : (n : ℕ) → k ≡ capped n
+        → ((partial : Partial) (others : List Token) → split partial rest ≡ Some others → Found partial rest others)
+        → (b : Bool) → is_digit byte ≡ b
+        → go_on (cond b (Some ([], Digits (with_digit k byte))) (after_token (Number k) (begin byte))) rest ≡ Some all
+        → (digits : List ℕ) × (text : List ℕ) × (others : List Token)
+          × (byte ∷ rest ≡ digits ++ text)
+          × AreDigits digits
+          × (¬ StartsWithDigit text)
+          × Spelled text others
+          × (all ≡ Number (capped (value_after n digits)) ∷ others)
+    go n k_is later true is found =
+        let (others, found_is, all_is) = taken_off [] all (split (Digits (with_digit k byte)) rest) found in
+        let (digits, text, tokens, splits, are, is_not, spells, others_is) =
+          later (Digits (with_digit k byte)) others found_is (n * 10 + (byte - 48))
+            (ap (λ m. with_digit m byte) k_is ∙ capped_once n byte) in
+        (byte ∷ digits, text, tokens, ap (byte ∷◌) splits, (is_one byte is, are), is_not, spells,
+          all_is ∙ others_is)
+    go n k_is later false is found =
+        let (others, found_is, all_is) =
+          taken_off [ Number k ] all (go_on (begin byte) rest) (sym (after_number k (begin byte) rest) ∙ found) in
+        let spells = spelled_by byte rest (begin byte) others (how_it_begins byte) later found_is in
+        ([], byte ∷ rest, others, refl, tt, is_none byte is, spells,
+          all_is ∙ ap (λ m. Number m ∷ others) k_is)
+spelled (byte ∷ rest) R all e = go (eqb byte 101) refl (spelled rest Re) e
+  where
+    go : (b : Bool) → eqb byte 101 ≡ b
+        → ((others : List Token) → split Re rest ≡ Some others → Found Re rest others)
+        → go_on (cond b (Some ([], Re)) None) rest ≡ Some all
+        → Found R (byte ∷ rest) all
+    go true is later found =
+        let (others, found_is, all_is) = taken_off [] all (split Re rest) found in
+        let (text, tokens, rest_is, spells, others_is) = later others found_is in
+        let is_e : byte ≡ 101 = grind only is in
+        (text, tokens, (λ i. is_e i ∷ rest_is i), spells, all_is ∙ others_is)
+    go false is later found = absurd (cc only found)
+spelled (byte ∷ rest) Re all e = go (eqb byte 109) refl (spelled rest Nothing) e
+  where
+    go : (b : Bool) → eqb byte 109 ≡ b
+        → ((others : List Token) → split Nothing rest ≡ Some others → Found Nothing rest others)
+        → go_on (cond b (Some ([ Rem ], Nothing)) None) rest ≡ Some all
+        → Found Re (byte ∷ rest) all
+    go true is later found =
+        let (others, found_is, all_is) = taken_off [ Rem ] all (split Nothing rest) found in
+        let is_m : byte ≡ 109 = grind only is in
+        (rest, others, ap (◌∷ rest) is_m, later others found_is, all_is)
+    go false is later found = absurd (cc only found)

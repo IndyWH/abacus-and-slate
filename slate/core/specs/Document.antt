@@ -1,0 +1,88 @@
+-- Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+-- A document, what each edit does to it, and the history that undo and redo walk through.
+
+from Prim.Native.Nat use ℕ, ◌-◌
+from Rattle.editor_core.types use
+    Bold, Delete, Insert, Italic, SetMark, document-Cell as Cell, document-Edit as Edit,
+    document-Mark as Mark, document-Marks as Marks
+from RattleGenerated.Prelude use None, Option, Some
+from native.Bool use leb
+from native.List use drop, length, take
+from std.Bool use Bool, cond, ◌&&◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+
+-- A character is its Unicode number. Each one has its own two marks.
+abbrev pub Document : Type 0
+Document = List Cell
+
+abbrev pub cell : Marks → (letter : ℕ) → Cell
+cell marks letter = record { letter = letter; marks = marks }
+
+-- ---- Edits. A range runs from `from` up to `to`, and leaves out `to` itself.
+
+abbrev pub insert : (at : ℕ) → Marks → (text : List ℕ) → Document → Document
+insert at marks text document = take at document ++ (map (cell marks) text ++ drop at document)
+
+abbrev pub delete : (from to : ℕ) → Document → Document
+delete from to document = take from document ++ drop to document
+
+abbrev pub set_marks : Mark → Bool → Marks → Marks
+set_marks Bold on marks = record { bold = on; italic = marks.italic }
+set_marks Italic on marks = record { bold = marks.bold; italic = on }
+
+abbrev pub set_cell : Mark → Bool → Cell → Cell
+set_cell mark on it = record { letter = it.letter; marks = set_marks mark on it.marks }
+
+abbrev pub part : (from to : ℕ) → Document → Document
+part from to document = take (to - from) (drop from document)
+
+abbrev pub set_range : Mark → Bool → (from to : ℕ) → Document → Document
+set_range mark on from to document =
+    take from document ++ (map (set_cell mark on) (part from to document) ++ drop to document)
+
+abbrev pub is_range : (from to : ℕ) → Document → Bool
+is_range from to document = leb from to && leb to (length document)
+
+abbrev pub is_inside : Edit → Document → Bool
+is_inside (Insert at _ _) document = leb at (length document)
+is_inside (Delete from to) document = is_range from to document
+is_inside (SetMark _ _ from to) document = is_range from to document
+
+abbrev pub edited : Edit → Document → Document
+edited (Insert at marks text) = insert at marks text
+edited (Delete from to) = delete from to
+edited (SetMark mark on from to) = set_range mark on from to
+
+-- ---- History
+
+pub record State : Type 0 where
+  -- Every document that undo can go back to. The last one comes first.
+  pub past : List Document
+  pub now : Document
+  -- Every document that redo can go to. The next one comes first.
+  pub future : List Document
+
+abbrev pub state : List Document → Document → List Document → State
+state past now future = record { past = past; now = now; future = future }
+
+abbrev pub opened : Document → State
+opened document = state [] document []
+
+-- An edit that isn't inside the document gives nothing.
+abbrev pub edit : Edit → State → Option State
+edit it s = cond (is_inside it s.now) (Some (state (s.now ∷ s.past) (edited it s.now) [])) None
+
+abbrev pub undo_in : List Document → Document → List Document → Option State
+undo_in [] now future = None
+undo_in (before ∷ past) now future = Some (state past before (now ∷ future))
+
+abbrev pub undo : State → Option State
+undo s = undo_in s.past s.now s.future
+
+abbrev pub redo_in : List Document → Document → List Document → Option State
+redo_in past now [] = None
+redo_in past now (after ∷ future) = Some (state (now ∷ past) after future)
+
+abbrev pub redo : State → Option State
+redo s = redo_in s.past s.now s.future

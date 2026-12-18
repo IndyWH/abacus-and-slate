@@ -1,0 +1,93 @@
+// Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Reads one line, works it out, and prints one line.
+//!
+//! The theorem is the contract of `main`. `specs/Lib.antt` says what it means.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod evaluate;
+mod reply;
+mod tokens;
+
+use reply::reply;
+use std::io::{self, Errno};
+
+const INPUT: u32 = 0;
+const OUTPUT: u32 = 1;
+
+/// Splits off the first line. Returns false if the text has no line feed.
+fn cut(text: &[u8]) -> (Vec<u8>, bool)
+    ensures { (result.0 ≡ specs.first_line text.now) × (result.1 ≡ specs.has_line_feed text.now) }
+{
+    let mut line = Vec::new();
+    for &byte in text {
+        if byte == b'\n' {
+            return (line, true);
+        }
+        line.push(byte);
+    }
+    (line, false)
+}
+
+/// Reads until a line feed, or the end of the input.
+#[partial]
+#[never_panics]
+fn read_line() -> Result<Vec<u8>, Errno>
+    requires io { [] ≡ io.old }
+    always io { specs.Own specs.Working io.log }
+    ensures io { elim result [ Ok line ↦ specs.HasRead io.new line | Err _ ↦ specs.HasFailed io.new ] }
+{
+    let mut text = Vec::new();
+    let mut buffer = [0; 4096];
+    loop {
+        let count = io::read(INPUT, &mut buffer)?;
+        text.extend_from_slice(buffer.split_at(count).0);
+        let (line, is_whole) = cut(&text);
+        if is_whole || count == 0 {
+            return Ok(line);
+        }
+    }
+}
+
+/// A write may take only some of the bytes.
+#[partial]
+#[never_panics]
+fn print(text: &[u8]) -> Result<(), Errno>
+    requires io { specs.Left io.old text.now }
+    always io { specs.Own specs.Working io.log }
+    ensures io { elim result [ Ok _ ↦ specs.Left io.new [] | Err _ ↦ specs.HasFailed io.new ] }
+{
+    let mut bytes = text;
+    while bytes.len() > 0 {
+        let written = io::write(OUTPUT, bytes)?;
+        bytes = bytes.split_at(written).1;
+    }
+    Ok(())
+}
+
+#[partial]
+#[never_panics]
+fn run() -> Result<(), Errno>
+    requires io { [] ≡ io.old }
+    always io { specs.Own specs.Working io.log }
+    ensures io { elim result [ Ok _ ↦ specs.Left io.new [] | Err _ ↦ specs.HasFailed io.new ] }
+{
+    let line = read_line()?;
+    let mut text = reply(&line);
+    text.push(b'\n');
+    print(&text)
+}
+
+#[partial]
+#[never_panics]
+fn main() -> u8
+    always io { specs.Own specs.Working io.log }
+    ensures io { specs.Exits result (specs.all_calls io.log) }
+{
+    match run() {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}

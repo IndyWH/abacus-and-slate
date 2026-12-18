@@ -1,0 +1,132 @@
+// Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Splits a line into tokens.
+
+ghost { use Rattle.engine.specs.Machine as machine };
+
+#[derive(Clone, Copy)]
+pub enum Token {
+    Number(u64),
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    Rem,
+    Open,
+    Close,
+}
+
+/// What has been read of a token that isn't complete yet.
+#[derive(Clone, Copy)]
+pub enum Partial {
+    Nothing,
+    Digits(u64),
+    R,
+    Re,
+}
+
+/// Every larger number is cut down to this one, 2^63 + 1. It is too large with either sign.
+const LIMIT: u64 = 9_223_372_036_854_775_809;
+
+fn is_digit(byte: u8) -> bool
+    ensures { result ≡ machine.is_digit byte }
+{
+    b'0' <= byte && byte <= b'9'
+}
+
+/// The number, with one more digit.
+fn with_digit(number: u64, byte: u8) -> u64
+    requires { machine.is_digit byte ≡ true }
+    ensures { result ≡ machine.with_digit number byte }
+{
+    let longer = number as u128 * 10 + (byte - b'0') as u128;
+    if longer < LIMIT as u128 { longer as u64 } else { LIMIT }
+}
+
+fn symbol(byte: u8) -> Option<Token>
+    ensures { result ≡ machine.symbol byte }
+{
+    match byte {
+        b'+' => Some(Token::Plus),
+        b'-' => Some(Token::Minus),
+        b'*' => Some(Token::Star),
+        b'/' => Some(Token::Slash),
+        b'(' => Some(Token::Open),
+        b')' => Some(Token::Close),
+        _ => None,
+    }
+}
+
+/// Takes a byte that begins a token, or a space.
+fn begin(tokens: &mut Vec<Token>, byte: u8) -> Option<Partial>
+    ensures { machine.Does (machine.begin byte) tokens.old tokens.new result }
+{
+    if is_digit(byte) {
+        return Some(Partial::Digits(with_digit(0, byte)));
+    }
+    if byte == b' ' {
+        return Some(Partial::Nothing);
+    }
+    if byte == b'r' {
+        return Some(Partial::R);
+    }
+    match symbol(byte) {
+        Some(token) => {
+            tokens.push(token);
+            Some(Partial::Nothing)
+        }
+        None => None,
+    }
+}
+
+/// Takes any byte. Returns none if no line can go on like this.
+fn next(tokens: &mut Vec<Token>, partial: Partial, byte: u8) -> Option<Partial>
+    ensures { machine.Does (machine.next partial byte) tokens.old tokens.new result }
+{
+    match partial {
+        Partial::Nothing => begin(tokens, byte),
+        Partial::Digits(number) => {
+            if is_digit(byte) {
+                return Some(Partial::Digits(with_digit(number, byte)));
+            }
+            tokens.push(Token::Number(number));
+            begin(tokens, byte)
+        }
+        Partial::R => {
+            if byte == b'e' {
+                Some(Partial::Re)
+            } else {
+                None
+            }
+        }
+        Partial::Re => {
+            if byte != b'm' {
+                return None;
+            }
+            tokens.push(Token::Rem);
+            Some(Partial::Nothing)
+        }
+    }
+}
+
+pub fn split(line: &[u8]) -> Option<Vec<Token>>
+    ensures { result ≡ machine.split types.Nothing line.now }
+{
+    let mut tokens = Vec::new();
+    let mut partial = Partial::Nothing;
+    for &byte in line {
+        match next(&mut tokens, partial, byte) {
+            Some(after) => partial = after,
+            None => return None,
+        }
+    }
+    match partial {
+        Partial::Nothing => Some(tokens),
+        Partial::Digits(number) => {
+            tokens.push(Token::Number(number));
+            Some(tokens)
+        }
+        Partial::R => None,
+        Partial::Re => None,
+    }
+}

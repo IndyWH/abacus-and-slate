@@ -1,0 +1,5 @@
+/bin/
+/logs/
+bazel-*
+target/
+__pycache__/

@@ -1,0 +1,46 @@
+-- Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, ◌≤◌
+from Rattle.engine.crate.given use
+    cut-given, evaluate-evaluate-given, print-given, read_line-given, tokens-split-given
+use Rattle.engine.specs as specs
+from Rattle.engine.types use Nothing
+use Rattle.engine.specs.Machine as machine
+from Rattle.std.specs.System.Io use bytes_in
+from native.List use length
+from std.Bool use false
+from std.List use List, [], ◌++◌
+from std.Path use ◌≡◌
+
+abbrev pub tokens-split {𝓁} : tokens-split-given {𝓁, _}
+tokens-split = record {
+  loop-byte = λ now.
+      machine.prepend now.tokens (machine.split now.partial now.byte-iterator)
+      ≡ machine.split Nothing now.args.line.now;
+}
+
+abbrev pub evaluate-evaluate {𝓁} : evaluate-evaluate-given {𝓁, _}
+evaluate-evaluate = record {
+  loop-token = λ now.
+      machine.run now.state now.token-iterator ≡ machine.run machine.start now.args.tokens.now;
+}
+
+abbrev pub cut {𝓁} : cut-given {𝓁, _}
+cut = record {
+  loop-byte = λ now.
+      (now.line ++ specs.first_line now.byte-iterator ≡ specs.first_line now.args.text.now)
+      × (specs.has_line_feed now.byte-iterator ≡ specs.has_line_feed now.args.text.now);
+}
+
+abbrev pub read_line {𝓁} : read_line-given {𝓁, _}
+read_line = record {
+  loop-is_whole = λ now.
+      specs.StillReading now.io.now
+      × (bytes_in 0 now.io.now ≡ now.text)
+      × (length now.buffer ≡ 4096);
+}
+
+abbrev pub print {𝓁} : print-given {𝓁, _}
+print = record { loop-bytes = λ now. specs.Left now.io.now now.bytes.now }

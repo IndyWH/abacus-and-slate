@@ -1,0 +1,562 @@
+-- Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+-- Each function with system calls tells the story on.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Calling ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_appends, equal_clones
+from Rattle.editor_core.crate.proofs.Telling use
+    closing_works, listening_works, loading_works, means_load, means_reply, means_store, above, below, loaded_closes,
+    not_zero, nothing_left, path_is_string, opening_works, opens_it, opens_not, opens_stream, printing_works, received,
+    respelled, storing_works, was_count, was_error
+use Rattle.editor_core.crate.needs as needs
+from Rattle.editor_core.types use document-Editor as Editor
+from Rattle.editor_core.specs.Commands use
+    Response, can_save, explain, is_path, respond, loaded_reply, loaded_state, opens_file, refused, replies,
+    saves_file
+from Rattle.editor_core.specs.Document use State, opened
+from Rattle.editor_core.specs.Inside use Asked, Holds, HasPrinted, LoadedOr, OpenedOr, PrintedOr, Reading
+from Rattle.editor_core.specs.Markdown use read, write
+from Rattle.editor_core.specs.Story use
+    NoLineFeed, Phase, Story, Working, abandons, answers, begins, cannot_listen, cannot_load, cannot_print,
+    cannot_store, closes, handles, has_answered, has_loaded, hears_the_end, leaves, listens, loads, loads_more, prints,
+    stores, stores_more, stream_is_closed, waits
+from Rattle.std.specs.Lemmas.Claims use only_own
+from Rattle.std.specs.System.Io use Exchange, bytes_read
+from Rattle.std.specs.System.Linux use Appends, is_string, request
+from RattleDenotation.Platform use SystemRequest
+from RattleGenerated.Prelude use Err, Ok, Result
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleLanguage.Options use any
+from RattleStatements.Proofs.OwnCalls use own_steps
+from native.Bool use eqb
+from native.List use drop, length, take
+from std.Bool use Bool, false, true, ◌||◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+abbrev reading : List (List ℕ) → SystemRequest
+reading = request "openat" [ 0xffffff9c, 0x80100, 0 ]
+
+pub open_file-openat-answer-requires {𝓁} : needs.open_file-openat-answer-requires-goal {𝓁}
+open_file-openat-answer-requires known =
+    let name = known.deref.ensures.value ∙ known.string.ensures.value in
+    record {
+      plain = record {
+        string_2 = ap is_string name ∙ path_is_string known.args.path.now known.requires.plain.path;
+        may_pass = refl;
+      };
+      io = tt;
+    }
+
+pub open_file-openat-answer-always {𝓁} : needs.open_file-openat-answer-always-goal {𝓁}
+open_file-openat-answer-always known =
+    let name = known.deref.ensures.value ∙ known.string.ensures.value in
+    let (_, _, asked) = known.requires.io in
+    own_steps λ _ it. opening_works asked (respelled (ap (λ them. reading [ them ]) name) it).0
+
+pub open_file-returns-then-answer-lt0 {𝓁} : needs.open_file-returns-then-answer-lt0-goal {𝓁}
+open_file-returns-then-answer-lt0 known =
+    let name = known.deref.ensures.value ∙ known.string.ensures.value in
+    let (it, is_result) = known.openat-answer.ensures.io in
+    let (n, is, is_number) = below known.openat-answer.result known.if-answer-lt0.is in
+    record {
+      plain = tt;
+      io = λ unread s asked.
+          subst (λ reply. Story known.openat-answer.io unread (answers s (reply ++ [ 10 ])))
+            (ap refused (sym (known.unsigned_abs.ensures.value ∙ is_number)) ∙ sym known.refused.ensures.value)
+            (opens_not asked (respelled (ap (λ them. reading [ them ]) name) it).0 n (sym is_result.0 ∙ is));
+    }
+
+pub open_file-close-always {𝓁} : needs.open_file-close-always-goal {𝓁}
+open_file-close-always known =
+    let name = known.deref.ensures.value ∙ known.string.ensures.value in
+    let (_, _, asked) = known.requires.io in
+    let (it, is_result) = known.openat-answer.ensures.io in
+    let is = sym is_result.0 ∙ above known.openat-answer.result known.if-answer-lt0.is ∙ ap pos (sym known.file.is) in
+    own_steps λ _. closing_works
+      (opens_stream asked (respelled (ap (λ them. reading [ them ]) name) it).0 known.file.result is known.if-file-lt3.is)
+
+pub open_file-returns-then-file-lt3 {𝓁} : needs.open_file-returns-then-file-lt3-goal {𝓁}
+open_file-returns-then-file-lt3 known =
+    let name = known.deref.ensures.value ∙ known.string.ensures.value in
+    let (it, is_result) = known.openat-answer.ensures.io in
+    let is = sym is_result.0 ∙ above known.openat-answer.result known.if-answer-lt0.is ∙ ap pos (sym known.file.is) in
+    record {
+      plain = tt;
+      io = λ unread s asked.
+          subst (λ reply. Story known.close.io unread (answers s (reply ++ [ 10 ])))
+            (sym (equal_clones stream_is_closed _ known.from.ensures.value))
+            (closes _ _ _ _ _ _
+              (opens_stream asked (respelled (ap (λ them. reading [ them ]) name) it).0 known.file.result is known.if-file-lt3.is)
+              known.close.ensures.io.0);
+    }
+
+pub open_file-returns {𝓁} : needs.open_file-returns-goal {𝓁}
+open_file-returns known =
+    let name = known.deref.ensures.value ∙ known.string.ensures.value in
+    let (it, is_result) = known.openat-answer.ensures.io in
+    let is = sym is_result.0 ∙ above known.openat-answer.result known.if-answer-lt0.is ∙ ap pos (sym known.file.is) in
+    record {
+      plain = tt;
+      io = λ unread s asked.
+          opens_it asked (respelled (ap (λ them. reading [ them ]) name) it).0 known.file.result is known.if-file-lt3.is;
+    }
+
+pub read_all-read-always {𝓁} : needs.read_all-read-always-goal {𝓁}
+read_all-read-always known =
+    let (unread, s, story) = known.requires.io in
+    own_steps λ _. loading_works (known.loop-file.invariant.1 unread s story)
+
+pub read_all-returns-then-count-eq0 {𝓁} : needs.read_all-returns-then-count-eq0-goal {𝓁}
+read_all-returns-then-count-eq0 known =
+    let (it, starts, is_result) = known.read.ensures.io in
+    let is = was_count it.call.result _ (sym is_result ∙ known.in-Ok.is) ∙ ap pos known.if-count-eq0.is in
+    record {
+      plain = tt;
+      io = λ unread s story. has_loaded _ _ _ _ _ _ _ (known.loop-file.invariant.1 unread s story) it is;
+    }
+
+pub read_all-returns-in-Err {𝓁} : needs.read_all-returns-in-Err-goal {𝓁}
+read_all-returns-in-Err known =
+    let (it, starts, is_result) = known.read.ensures.io in
+    let (n, is, is_number) = was_error it.call.result _ (sym is_result ∙ known.in-Err.is) in
+    record {
+      plain = tt;
+      io = λ unread s story.
+          subst (λ e. Story known.read.io unread (leaves s known.args.file (refused e))) (sym is_number)
+            (cannot_load _ _ _ _ _ _ _ _ (known.loop-file.invariant.1 unread s story) it is);
+    }
+
+pub read_all-loop-file-preserved {𝓁} : needs.read_all-loop-file-preserved-goal {𝓁}
+read_all-loop-file-preserved known =
+    let (it, starts, is_result) = known.read.ensures.io in
+    let count = known.in-Ok.field-0 in
+    let answered = was_count it.call.result count (sym is_result ∙ known.in-Ok.is) in
+    let (m, is_more) = not_zero count known.if-count-eq0.is in
+    let content : known.loop-file.content ++ bytes_read it.call ≡ known.borrow-extend_from_slice.new =
+      ap (known.loop-file.content ++◌)
+          (sym (received it known.borrow-read.new count starts answered) ∙ sym known.split_at.ensures.front)
+        ∙ sym (equal_appends known.extend_from_slice.ensures.value) in
+    (subst (0 <◌) (sym known.read.ensures.plain.same_length) known.loop-file.invariant.0,
+      λ unread s story.
+        subst (λ them. Story known.read.io unread (loads s known.args.file them)) content
+          (loads_more _ _ _ _ _ _ _ _ (known.loop-file.invariant.1 unread s story) it (answered ∙ ap pos is_more)))
+
+pub write_all-write-always {𝓁} : needs.write_all-write-always-goal {𝓁}
+write_all-write-always known =
+    let (unread, s, path, letter, story) = known.requires.io in
+    own_steps λ _. storing_works (known.loop-left.invariant unread s path letter story)
+
+pub write_all-returns-in-Err {𝓁} : needs.write_all-returns-in-Err-goal {𝓁}
+write_all-returns-in-Err known =
+    let (it, is_result) = known.write.ensures.io in
+    let (n, is, is_number) = was_error it.call.result _ (sym is_result ∙ known.in-Err.is) in
+    record {
+      plain = tt;
+      io = λ unread s path letter story.
+          subst (λ e. Story known.write.io unread (abandons s path letter known.args.file (refused e))) (sym is_number)
+            (cannot_store _ _ _ _ _ _ _ _ _ (known.loop-left.invariant unread s path letter story) it is);
+    }
+
+pub write_all-loop-left-preserved {𝓁} : needs.write_all-loop-left-preserved-goal {𝓁}
+write_all-loop-left-preserved known unread s path letter story =
+    let (it, is_result) = known.write.ensures.io in
+    let is = was_count it.call.result _ (sym is_result ∙ known.in-Ok.is) in
+    subst (λ them. Story known.write.io unread (stores s path letter known.args.file them)) (sym known.split_at-left.ensures.rest)
+      (stores_more _ _ _ _ _ _ _ _ _ (known.loop-left.invariant unread s path letter story) it is)
+
+pub write_all-returns {𝓁} : needs.write_all-returns-goal {𝓁}
+write_all-returns known = record {
+  plain = tt;
+  io = λ unread s path letter story.
+      subst (λ them. Story known.loop-left.io unread (stores s path letter known.args.file them))
+        (nothing_left known.loop-left.left.now (omega only (known.loop-left-test.is, known.len.ensures.value)))
+        (known.loop-left.invariant unread s path letter story);
+}
+
+pub print-write-count-always {𝓁} : needs.print-write-count-always-goal {𝓁}
+print-write-count-always known =
+    let (unread, s, story) = known.requires.io in
+    own_steps λ _. printing_works (known.loop-left.invariant unread s story)
+
+pub print-returns-in_err-count {𝓁} : needs.print-returns-in_err-count-goal {𝓁}
+print-returns-in_err-count known =
+    let (it, is_result) = known.write-count.ensures.io in
+    let (n, is, _) = was_error it.call.result _ (sym is_result ∙ known.in_err-count.is) in
+    record {
+      plain = tt;
+      io = λ unread s story. cannot_print _ _ _ _ _ _ (known.loop-left.invariant unread s story) it is;
+    }
+
+pub print-loop-left-preserved {𝓁} : needs.print-loop-left-preserved-goal {𝓁}
+print-loop-left-preserved known unread s story =
+    let (it, is_result) = known.write-count.ensures.io in
+    let is = was_count it.call.result _ (sym is_result ∙ known.in_ok-count.is) in
+    subst (λ them. Story known.write-count.io unread (answers s them)) (sym known.split_at-left.ensures.rest)
+      (prints _ _ _ _ _ _ (known.loop-left.invariant unread s story) it is)
+
+pub print-returns {𝓁} : needs.print-returns-goal {𝓁}
+print-returns known = record {
+  plain = tt;
+  io = λ unread s story.
+      has_answered _ _ _
+        (subst (λ them. Story known.loop-left.io unread (answers s them))
+          (nothing_left known.loop-left.left.now (omega only (known.loop-left-test.is, known.len.ensures.value)))
+          (known.loop-left.invariant unread s story));
+}
+
+-- A path that went over as a slice is still the same.
+as_slice : {calls : List Exchange} {unread : List ℕ} {s : State} {make : List ℕ → Response} {path slice : List ℕ}
+    → slice ≡ path → Asked calls unread s (make path) → Asked calls unread s (make slice)
+as_slice {calls} {unread} {s} {make} same = subst (λ it. Asked calls unread s (make it)) (sym same)
+
+-- What `open_file` gave back.
+was_refused : {calls : List Exchange} {unread : List ℕ} {s : State}
+    (result : Result ℕ (List ℕ)) (reply : List ℕ)
+    → result ≡ Err reply → OpenedOr calls unread s result → Story calls unread (answers s (reply ++ [ 10 ]))
+was_refused {calls} {unread} {s} result reply is = subst (OpenedOr calls unread s) is
+
+was_opened : {calls : List Exchange} {unread : List ℕ} {s : State}
+    (result : Result ℕ (List ℕ)) (file : ℕ)
+    → result ≡ Ok file → OpenedOr calls unread s result → Story calls unread (loads s file [])
+was_opened {calls} {unread} {s} result file is = subst (OpenedOr calls unread s) is
+
+pub load-open_file-requires {𝓁} : needs.load-open_file-requires-goal {𝓁}
+load-open_file-requires known =
+    let name = known.deref.ensures.value in
+    let (unread, s, is_asked) = known.requires.io in
+    record {
+      plain = record { path = ap is_path name ∙ known.requires.plain.path };
+      io = (unread, s, subst (λ path. Asked known.io.old unread s (opens_file path)) (sym name) is_asked);
+    }
+
+pub load-returns-in-Err {𝓁} : needs.load-returns-in-Err-goal {𝓁}
+load-returns-in-Err known =
+    record {
+      plain = tt;
+      io = λ unread s holds is_asked.
+          (s, subst (λ editor. Holds editor s) (sym known.end-editor) holds,
+            was_refused _ _ known.in-Err.is
+              (known.open_file.ensures.io unread s (as_slice {make = opens_file} known.deref.ensures.value is_asked)));
+    }
+
+pub load-read_all-requires {𝓁} : needs.load-read_all-requires-goal {𝓁}
+load-read_all-requires known =
+    let (unread, s, is_asked) = known.requires.io in
+    record {
+      plain = tt;
+      io = (unread, s,
+          was_opened _ _ known.in-Ok.is
+            (known.open_file.ensures.io unread s (as_slice {make = opens_file} known.deref.ensures.value is_asked)));
+    }
+
+pub load-close-always {𝓁} : needs.load-close-always-goal {𝓁}
+load-close-always known =
+    let (unread, s, is_asked) = known.requires.io in
+    let story =
+      was_opened _ _ known.in-Ok.is (known.open_file.ensures.io unread s (as_slice {make = opens_file} known.deref.ensures.value is_asked)) in
+    own_steps λ _. loaded_closes known.read_all.result (known.read_all.ensures.io unread s story)
+
+pub load-returns {𝓁} : needs.load-returns-goal {𝓁}
+load-returns known =
+    record {
+      plain = tt;
+      io = λ unread s holds is_asked.
+          let file = known.in-Ok.field-0 in
+          let is_closed = known.close.ensures.io.0 in
+          let story =
+            was_opened _ _ known.in-Ok.is
+              (known.open_file.ensures.io unread s (as_slice {make = opens_file} known.deref.ensures.value is_asked)) in
+          let loaded = known.read_all.ensures.io unread s story in
+          let finish : (later : State) (editor : Editor) (reply : List ℕ)
+              → known.match-read_all.editor ≡ editor
+              → known.match-read_all.reply ≡ reply
+              → Holds editor later
+              → Story known.read_all.io unread (leaves later file reply)
+              → (later : State) × Holds known.args.editor.new later
+                × Story known.close.io unread (answers later (known.match-read_all.reply ++ [ 10 ])) =
+            λ later editor reply is_editor is_reply holds_it told.
+              (later, subst (λ them. Holds them later) (sym (known.end-editor ∙ is_editor)) holds_it,
+                subst (λ them. Story known.close.io unread (answers later (them ++ [ 10 ]))) (sym is_reply)
+                  (closes _ _ _ _ _ _ told is_closed)) in
+          elim known.match-read_all.branch [
+            | inl way ↦
+                let content = way.in-Ok-read_all.field-0 in
+                let told : Story known.read_all.io unread
+                    (leaves (loaded_state s (read content)) file (loaded_reply (read content))) =
+                  subst (LoadedOr known.read_all.io unread s file) way.in-Ok-read_all.is loaded in
+                let is_read : read content ≡ way.read.result =
+                  sym (way.read.ensures.value ∙ ap read way.deref-in-Ok.ensures.value) in
+                elim way.match-read.branch [
+                  | inl it ↦
+                      let is = is_read ∙ it.in-Ok-read.is in
+                      finish _ _ _ (way.editor-is ∙ it.editor-is) (way.reply-is ∙ it.reply-is)
+                        it.open-editor.ensures.value
+                        (let opened_it : Story known.read_all.io unread
+                            (leaves (opened it.in-Ok-read.field-0) file (bytes "ok")) =
+                          subst (λ r. Story known.read_all.io unread (leaves (loaded_state s r) file (loaded_reply r)))
+                            is told in
+                        let spelled : bytes "ok" ≡ it.from-reply.result =
+                          sym (equal_clones (bytes "ok") _ it.from-reply.ensures.value) in
+                        subst (λ them. Story known.read_all.io unread
+                            (leaves (opened it.in-Ok-read.field-0) file them))
+                          spelled opened_it)
+                  | inr it ↦
+                      let is = is_read ∙ it.in-Err-read.is in
+                      finish _ _ _ (way.editor-is ∙ it.editor-is) (way.reply-is ∙ it.reply-is) holds
+                        (subst (λ them. Story known.read_all.io unread (leaves s file them))
+                          (sym it.explain-reply.ensures.value)
+                          (subst (λ r. Story known.read_all.io unread (leaves (loaded_state s r) file (loaded_reply r)))
+                            is told))
+                ]
+            | inr way ↦
+                finish _ _ _ way.editor-is way.reply-is holds
+                  (subst (λ them. Story known.read_all.io unread (leaves s file them))
+                    (sym way.refused-reply.ensures.value)
+                    (subst (LoadedOr known.read_all.io unread s file) way.in-Err-read_all.is loaded))
+          ];
+    }
+
+pub answer-load-requires {𝓁} : needs.answer-load-requires-goal {𝓁}
+answer-load-requires known =
+    let (unread, s, holds, is_whole, story) = known.requires.io in
+    let does = rw known.in-Load.is at (known.respond.ensures.does s holds) in
+    let (is, _) = means_load s known.borrow-respond.new _ known.in-Load.field-0 does in
+    record {
+      plain = record { path = rw known.in-Load.is at known.respond.ensures.path };
+      io = (unread, s, record { line = known.args.line.now; is_whole = is_whole; its_response = is; story = story });
+    }
+
+pub answer-store-requires {𝓁} : needs.answer-store-requires-goal {𝓁}
+answer-store-requires known =
+    let (unread, s, holds, is_whole, story) = known.requires.io in
+    let does = rw known.in-Store.is at (known.respond.ensures.does s holds) in
+    let (is, still) = means_store s known.borrow-respond.new _ known.in-Store.field-0 does in
+    record {
+      plain = record { path = ap can_save known.deref.ensures.value ∙ rw known.in-Store.is at known.respond.ensures.path };
+      io = (unread, s, still,
+          as_slice {make = saves_file} known.deref.ensures.value
+            (record { line = known.args.line.now; is_whole = is_whole; its_response = is; story = story }));
+    }
+
+pub answer-returns {𝓁} : needs.answer-returns-goal {𝓁}
+answer-returns known =
+    record {
+      plain = tt;
+      io = λ unread s holds is_whole story.
+          let line = known.args.line.now in
+          let does = known.respond.ensures.does s holds in
+          let asked : (response : Response) → respond s line ≡ response → Asked known.io.old unread s response =
+            λ response is. record { line = line; is_whole = is_whole; its_response = is; story = story } in
+          elim known.match-respond.branch [
+            | inl way ↦
+                let (after, is, held) =
+                  means_reply s known.borrow-respond.new _ way.in-Reply.field-0 (rw way.in-Reply.is at does) in
+                (after, subst (λ editor. Holds editor after) (sym way.end-editor) held,
+                  subst (λ calls. Story calls unread (answers after (known.match-respond.value ++ [ 10 ])))
+                    (sym way.io-is)
+                    (subst (λ reply. Story known.io.old unread (answers after (reply ++ [ 10 ]))) (sym way.value-is)
+                      (handles _ line unread s after _ story is_whole is)))
+            | inr (inl way) ↦
+                let (is, held) =
+                  means_load s known.borrow-respond.new _ way.in-Load.field-0 (rw way.in-Load.is at does) in
+                let (later, held_it, told) = way.load.ensures.io unread s held (asked _ is) in
+                (later, held_it,
+                  subst (λ calls. Story calls unread (answers later (known.match-respond.value ++ [ 10 ])))
+                    (sym way.io-is)
+                    (subst (λ reply. Story way.load.io unread (answers later (reply ++ [ 10 ]))) (sym way.value-is)
+                      told))
+            | inr (inr way) ↦
+                let (is, held) =
+                  means_store s known.borrow-respond.new _ way.in-Store.field-0 (rw way.in-Store.is at does) in
+                let told = way.store.ensures.io unread s held
+                  (as_slice {make = saves_file} way.deref.ensures.value (asked _ is)) in
+                (s, subst (λ editor. Holds editor s) (sym way.end-editor) held,
+                  subst (λ calls. Story calls unread (answers s (known.match-respond.value ++ [ 10 ])))
+                    (sym way.io-is)
+                    (subst (λ reply. Story way.store.io unread (answers s (reply ++ [ 10 ]))) (sym way.value-is)
+                      told))
+          ];
+    }
+
+pub serve-print-requires {𝓁} : needs.serve-print-requires-goal {𝓁}
+serve-print-requires known =
+    let (unread, s, holds, is_whole, story) = known.requires.io in
+    let (later, _, told) = known.answer-reply.ensures.io unread s holds is_whole story in
+    record {
+      plain = tt;
+      io = (unread, later,
+          subst (λ text. Story known.answer-reply.io unread (answers later text))
+            (sym (known.deref.ensures.value ∙ known.push.ensures.value)) told);
+    }
+
+pub serve-returns {𝓁} : needs.serve-returns-goal {𝓁}
+serve-returns known =
+    record {
+      plain = tt;
+      io = λ unread s holds is_whole story.
+          let (later, held, told) = known.answer-reply.ensures.io unread s holds is_whole story in
+          (later, held,
+            known.print.ensures.io unread later
+              (subst (λ text. Story known.answer-reply.io unread (answers later text))
+                (sym (known.deref.ensures.value ∙ known.push.ensures.value)) told));
+    }
+
+no_feed : (line : List ℕ) → NoLineFeed line → NoLineFeed (line ++ [])
+no_feed line = subst NoLineFeed (sym (append-nil line))
+
+one_more_byte : (line : List ℕ) (byte : ℕ) → NoLineFeed line → ¬ (byte ≡ 10) → NoLineFeed (line ++ [ byte ])
+one_more_byte [] byte _ differs = grind only differs
+one_more_byte (first ∷ rest) byte is differs =
+    let (here, later) = neither (eqb 10 first) (any (eqb 10) rest) is in
+    ap (◌|| any (eqb 10) (rest ++ [ byte ])) here ∙ one_more_byte rest byte later differs
+  where
+    neither : (a b : Bool) → a || b ≡ false → (a ≡ false) × (b ≡ false)
+    neither false b is = (refl, is)
+    neither true b is = absurd (cc only is)
+
+pub run-loop-count-init {𝓁} : needs.run-loop-count-init-goal {𝓁}
+unfolding native.List.replicate
+run-loop-count-init known =
+    let told : Story known.io.old [] (waits (opened [])) =
+      subst (λ calls. Story calls [] (waits (opened []))) known.requires.io begins in
+    (grind, record {
+      s = opened known.new.result;
+      holds = known.open-editor.ensures.value;
+      is_part = ap (any (eqb 10)) known.new-line.ensures.value;
+      story =
+          subst (λ line. Story known.io.old (line ++ []) (waits (opened known.new.result)))
+            (sym known.new-line.ensures.value)
+            (subst (λ cells. Story known.io.old [] (waits (opened cells))) (sym known.new.ensures.value) told);
+    })
+
+pub run-read-count-always {𝓁} : needs.run-read-count-always-goal {𝓁}
+run-read-count-always known =
+    let told = known.loop-count.invariant.1 in
+    own_steps λ _. listening_works told.story (no_feed known.loop-count.line told.is_part)
+
+pub run-returns-in_err-count {𝓁} : needs.run-returns-in_err-count-goal {𝓁}
+run-returns-in_err-count known =
+    let told = known.loop-count.invariant.1 in
+    let (it, _, is_result) = known.read-count.ensures.io in
+    let (n, is, _) = was_error it.call.result _ (sym is_result ∙ known.in_err-count.is) in
+    record { plain = tt; io = (_, cannot_listen _ _ _ _ _ _ told.story it is) }
+
+pub run-returns-then-count-eq0 {𝓁} : needs.run-returns-then-count-eq0-goal {𝓁}
+run-returns-then-count-eq0 known =
+    let told = known.loop-count.invariant.1 in
+    let (it, _, is_result) = known.read-count.ensures.io in
+    let is = was_count it.call.result _ (sym is_result ∙ known.in_ok-count.is) ∙ ap pos known.if-count-eq0.is in
+    record { plain = tt; io = (_, _, hears_the_end _ _ _ _ _ told.story (no_feed known.loop-count.line told.is_part) it is) }
+
+pub run-loop-byte-init {𝓁} : needs.run-loop-byte-init-goal {𝓁}
+run-loop-byte-init known =
+    let told = known.loop-count.invariant.1 in
+    let (it, starts, is_result) = known.read-count.ensures.io in
+    let count = known.in_ok-count.field-0 in
+    let is = was_count it.call.result count (sym is_result ∙ known.in_ok-count.is) in
+    let (m, is_more) = not_zero count known.if-count-eq0.is in
+    let line = known.loop-count.line in
+    let text : (line ++ []) ++ bytes_read it.call ≡ line ++ known.into_iter.result =
+      λ i. append-nil line i
+        ++ (sym (received it known.borrow-read.new count starts is) ∙ sym known.split_at.ensures.front
+          ∙ sym known.into_iter.ensures.value) i in
+    record {
+      s = told.s;
+      holds = told.holds;
+      is_part = told.is_part;
+      story =
+          subst (λ them. Story known.read-count.io them (waits told.s)) text
+            (listens _ _ _ _ _ _ told.story (no_feed known.loop-count.line told.is_part) it (is ∙ ap pos is_more));
+    }
+
+pub run-serve-requires {𝓁} : needs.run-serve-requires-goal {𝓁}
+run-serve-requires known =
+    let told = known.loop-byte.invariant in
+    let step : known.loop-byte.byte-iterator ≡ 10 ∷ known.borrow-next.new = grind in
+    let story = subst (λ more. Story known.loop-byte.io (known.loop-byte.line ++ more) (waits told.s)) step told.story in
+    let line : known.loop-byte.line ≡ known.deref.result.now = sym known.deref.ensures.value in
+    let part = subst NoLineFeed line told.is_part in
+    let whole =
+      subst (λ them. Story known.loop-byte.io (them ++ 10 ∷ known.borrow-next.new) (waits told.s)) line story in
+    record { plain = tt; io = (_, told.s, told.holds, part, whole) }
+
+pub run-returns-in_err-serve {𝓁} : needs.run-returns-in_err-serve-goal {𝓁}
+run-returns-in_err-serve known =
+    let told = known.loop-byte.invariant in
+    let step : known.loop-byte.byte-iterator ≡ 10 ∷ known.borrow-next.new = grind in
+    let story = subst (λ more. Story known.loop-byte.io (known.loop-byte.line ++ more) (waits told.s)) step told.story in
+    let line : known.loop-byte.line ≡ known.deref.result.now = sym known.deref.ensures.value in
+    let part = subst NoLineFeed line told.is_part in
+    let whole =
+      subst (λ them. Story known.loop-byte.io (them ++ 10 ∷ known.borrow-next.new) (waits told.s)) line story in
+    let (_, _, printed) = known.serve.ensures.io _ told.s told.holds part whole in
+    record { plain = tt; io = (_, subst (PrintedOr known.serve.io _ _) known.in_err-serve.is printed) }
+
+pub run-loop-byte-preserved {𝓁} : needs.run-loop-byte-preserved-goal {𝓁}
+run-loop-byte-preserved known =
+    let told = known.loop-byte.invariant in
+    let step : known.loop-byte.byte-iterator ≡ known.in-Some.field-0.now ∷ known.borrow-next.new = grind in
+    let more = known.borrow-next.new in
+    let finish : (calls : List Exchange) (editor : Editor) (line : List ℕ)
+        → known.if-byte-eq10.io ≡ calls → known.if-byte-eq10.editor ≡ editor → known.if-byte-eq10.line ≡ line
+        → Reading calls editor line more
+        → Reading known.if-byte-eq10.io known.if-byte-eq10.editor known.if-byte-eq10.line more =
+      λ calls editor line io_is editor_is line_is it.
+        subst (λ c. Reading c known.if-byte-eq10.editor known.if-byte-eq10.line more) (sym io_is)
+          (subst (λ e. Reading calls e known.if-byte-eq10.line more) (sym editor_is)
+            (subst (λ l. Reading calls editor l more) (sym line_is) it)) in
+    elim known.if-byte-eq10.branch [
+      | inl way ↦
+          let is_feed : known.in-Some.field-0.now ≡ 10 = way.if-byte-eq10.is in
+          let line : known.loop-byte.line ≡ way.deref.result.now = sym way.deref.ensures.value in
+          let here = subst (λ them. Story known.loop-byte.io (known.loop-byte.line ++ them) (waits told.s))
+            (step ∙ ap (◌∷ more) is_feed) told.story in
+          let (later, held, printed) =
+            way.serve.ensures.io more told.s told.holds (subst NoLineFeed line told.is_part)
+              (subst (λ them. Story known.loop-byte.io (them ++ 10 ∷ more) (waits told.s)) line here) in
+          finish _ _ _ way.io-is way.editor-is way.line-is (record {
+            s = later;
+            holds = held;
+            is_part = ap (any (eqb 10)) way.clear.ensures.empties;
+            story =
+                subst (λ them. Story way.serve.io (them ++ more) (waits later)) (sym way.clear.ensures.empties)
+                  (subst (PrintedOr way.serve.io more later) way.in_ok-serve.is printed);
+          })
+      | inr way ↦
+          let byte = known.in-Some.field-0.now in
+          let line = known.loop-byte.line in
+          let longer = way.push.ensures.value in
+          finish _ _ _ way.io-is way.editor-is way.line-is (record {
+            s = told.s;
+            holds = told.holds;
+            is_part = subst NoLineFeed (sym longer) (one_more_byte line byte told.is_part way.if-byte-eq10.is);
+            story =
+                subst (λ them. Story known.loop-byte.io (them ++ more) (waits told.s)) (sym longer)
+                  (subst (λ them. Story known.loop-byte.io them (waits told.s))
+                    (ap (line ++◌) step ∙ sym (append_assoc line [ byte ] more)) told.story);
+          })
+    ]
+
+pub run-loop-count-preserved {𝓁} : needs.run-loop-count-preserved-goal {𝓁}
+run-loop-count-preserved known =
+    let told = known.loop-byte.invariant in
+    let over : known.loop-byte.byte-iterator ≡ [] = grind in
+    (subst (0 <◌) (sym known.read-count.ensures.plain.same_length) known.loop-count.invariant.0,
+      subst (Reading known.loop-byte.io known.loop-byte.editor known.loop-byte.line) over told)
+
+pub main-returns {𝓁} : needs.main-returns-goal {𝓁}
+main-returns known _ ends =
+    rw (only_own ends) (elim known.match-run.branch [
+      | inl way ↦
+          let (unread, s, story) = rw way.in-Ok.is at known.run.ensures.io in
+          record { plain = tt; io = (unread, inl (way.value-is, s, story)) }
+      | inr way ↦
+          let (unread, story) = rw way.in-Err.is at known.run.ensures.io in
+          record { plain = tt; io = (unread, inr (way.value-is, story)) }
+    ])

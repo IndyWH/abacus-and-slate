@@ -1,0 +1,177 @@
+-- Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+-- What the claim implies, in the words of the request. And the spec allows just one reply to a line.
+
+from Prim.Native.Nat use ℕ
+from Prim.Native.String use String
+from Rattle.engine.crate.proofs.Replying use has_tree, is_reply, read_right, text_of
+use Rattle.engine.specs as specs
+from Rattle.engine.specs.Grammar use Reads, Tree, binary, literal, negative
+from Rattle.engine.specs.Machine use outcome
+from Rattle.engine.specs.Meaning use apply, checked, combine, evaluate, in_range, negate, show
+from Rattle.engine.specs.Plain use EveryStepFits, InPlainWords, IsSmall, exact, exact_both, opposite, value
+from Rattle.engine.types use
+    Add, Answer, Divide, DivideByZero, Multiply, Remainder, Subtract, TooLarge, evaluate-Op as Op,
+    evaluate-Outcome as Outcome
+from RattleGenerated.Prelude use None, Option, Some
+from RattleIntegers.Integer use eqb_ℤ, neg_ℤ, pos, ℤ, ◌%ℤ◌, ◌/ℤ◌
+from std.Bool use Bool, cond, false, true
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- How a step, or a tree, can come out.
+data Ends (Fits : Type 0) : Option ℤ → Outcome → Type 0 where
+  good : (n : ℤ) → Fits → Ends Fits (Some n) (Answer n)
+  zero_divide : Ends Fits None DivideByZero
+  large : (it : Option ℤ) → ¬ Fits → Ends Fits it TooLarge
+
+check_ends : (n : ℤ) → Ends (IsSmall (Some n)) (Some n) (checked n)
+check_ends n = go (in_range n) refl
+  where
+    go : (b : Bool) → in_range n ≡ b → Ends (IsSmall (Some n)) (Some n) (cond b (Answer n) TooLarge)
+    go true is = good n is
+    go false is = large (Some n) λ small. absurd (cc only (is, small))
+
+divided : (zero_divisor : Bool) (n : ℤ)
+    → Ends (IsSmall (cond zero_divisor None (Some n))) (cond zero_divisor None (Some n))
+      (cond zero_divisor DivideByZero (checked n))
+divided true n = zero_divide
+divided false n = check_ends n
+
+step_ends : (op : Op) (a b : ℤ) → Ends (IsSmall (exact op a b)) (exact op a b) (apply op a b)
+step_ends Add a b = check_ends _
+step_ends Subtract a b = check_ends _
+step_ends Multiply a b = check_ends _
+step_ends Divide a b = divided (eqb_ℤ b (pos 0)) (a /ℤ b)
+step_ends Remainder a b = divided (eqb_ℤ b (pos 0)) (a %ℤ b)
+
+widen : {P Q : Type 0} (it : Option ℤ) (value : Outcome) → (P → Q) → (Q → P) → Ends P it value → Ends Q it value
+widen _ _ there back (good n fits) = good n (there fits)
+widen _ _ there back zero_divide = zero_divide
+widen _ _ there back (large it none) = large it λ fits. none (back fits)
+
+negative_ends : (P : Type 0) (a : Option ℤ) (x : Outcome)
+    → Ends P a x
+    → Ends (P × IsSmall (opposite a)) (opposite a) (negate x)
+negative_ends P _ _ (good n fits) = widen _ _ (λ small. (fits, small)) (λ both. both.1) (check_ends (neg_ℤ n))
+negative_ends P _ _ zero_divide = zero_divide
+negative_ends P _ _ (large it none) = large (opposite it) λ both. none both.0
+
+binary_ends : (op : Op) (P Q : Type 0) (a b : Option ℤ) (x y : Outcome)
+    → Ends P a x
+    → Ends Q b y
+    → Ends (P × Q × IsSmall (exact_both op a b)) (exact_both op a b) (combine op x y)
+binary_ends op P Q _ _ _ _ (good m p) (good n q) =
+    widen _ _ (λ small. (p, q, small)) (λ all. all.2) (step_ends op m n)
+binary_ends op P Q _ _ _ _ (good m p) zero_divide = zero_divide
+binary_ends op P Q _ _ _ _ (good m p) (large it none) = large (exact_both op (Some m) it) λ all. none all.1
+binary_ends op P Q _ b _ _ zero_divide _ = zero_divide
+binary_ends op P Q _ b _ _ (large it none) _ = large (exact_both op it b) λ all. none all.0
+
+tree_ends : (tree : Tree) → Ends (EveryStepFits tree) (value tree) (evaluate tree)
+tree_ends (literal n) = check_ends n
+tree_ends (negative x) = negative_ends (EveryStepFits x) (value x) (evaluate x) (tree_ends x)
+tree_ends (binary op x y) =
+    binary_ends op (EveryStepFits x) (EveryStepFits y) (value x) (value y) (evaluate x) (evaluate y)
+      (tree_ends x) (tree_ends y)
+
+if_good : {P : Type 0} (it : Option ℤ) (x : Outcome) (n : ℤ) → Ends P it x → P → it ≡ Some n → x ≡ Answer n
+if_good _ _ n (good m _) _ is = let same : m ≡ n = cc only is in ap Answer same
+if_good _ _ n zero_divide _ is = absurd (cc only is)
+if_good _ _ n (large _ none) fits _ = absurd (none fits)
+
+if_large : {P : Type 0} (it : Option ℤ) (x : Outcome) (n : ℤ) → Ends P it x → ¬ P → it ≡ Some n → x ≡ TooLarge
+if_large _ _ n (good m fits) none _ = absurd (none fits)
+if_large _ _ n zero_divide _ is = absurd (cc only is)
+if_large _ _ n (large _ _) _ _ = refl
+
+if_zero : {P : Type 0} (it : Option ℤ) (x : Outcome) → Ends P it x → P → it ≡ None → x ≡ DivideByZero
+if_zero _ _ (good m _) _ is = absurd (cc only is)
+if_zero _ _ zero_divide _ _ = refl
+if_zero _ _ (large _ none) fits _ = absurd (none fits)
+
+if_both : {P : Type 0} (it : Option ℤ) (x : Outcome)
+    → Ends P it x → it ≡ None → (x ≡ TooLarge) ⊎ (x ≡ DivideByZero)
+if_both _ _ (good m _) is = absurd (cc only is)
+if_both _ _ zero_divide _ = inr refl
+if_both _ _ (large _ _) _ = inl refl
+
+pub in_plain_words : (line reply : List ℕ) → specs.IsReply line reply → InPlainWords line reply
+in_plain_words line reply it = record {
+  answer = λ tree n reads fits is.
+      it.if_it_reads tree reads ∙ ap show (if_good (value tree) (evaluate tree) n (tree_ends tree) fits is);
+  too_large = λ tree n reads beyond is.
+      it.if_it_reads tree reads ∙ ap show (if_large (value tree) (evaluate tree) n (tree_ends tree) beyond is);
+  divide_by_zero = λ tree reads fits is.
+      it.if_it_reads tree reads ∙ ap show (if_zero (value tree) (evaluate tree) (tree_ends tree) fits is);
+  both = λ tree reads _ is.
+      elim (if_both (value tree) (evaluate tree) (tree_ends tree) is) [
+        | inl big ↦ inl (it.if_it_reads tree reads ∙ ap show big)
+        | inr zero ↦ inr (it.if_it_reads tree reads ∙ ap show zero)
+      ];
+  cannot_read = it.if_not;
+}
+
+-- Whatever trees a line reads as, they have one value. So the spec's answer is never in doubt.
+pub one_value : (line : List ℕ) (a b : Tree) → Reads line a → Reads line b → evaluate a ≡ evaluate b
+one_value line a b reads_a reads_b =
+    let same : Some (evaluate a) ≡ Some (evaluate b) = sym (read_right line a reads_a) ∙ read_right line b reads_b in
+    cc only same
+
+pub one_reply : (line a b : List ℕ) → specs.IsReply line a → specs.IsReply line b → a ≡ b
+one_reply line a b it other = go (outcome line) refl
+  where
+    go : (found : Option Outcome) → outcome line ≡ found → a ≡ b
+    go (Some found) is =
+        let (tree, reads) = has_tree line found is in
+        it.if_it_reads tree reads ∙ sym (other.if_it_reads tree reads)
+    go None is =
+        let unread : (tree : Tree) → ¬ Reads line tree =
+          λ tree reads. absurd (cc only (is, read_right line tree reads)) in
+        it.if_not unread ∙ sym (other.if_not unread)
+
+-- ---- Examples. By `one_reply`, each is the only reply that the spec allows.
+
+abbrev Gives : (line reply : String) → Type 0
+Gives line reply = specs.IsReply (bytes line) (bytes reply)
+
+precedence : Gives "2 + 3 * 4" "14"
+precedence = is_reply (bytes "2 + 3 * 4")
+
+brackets : Gives "(2 + 3) * 4" "20"
+brackets = is_reply (bytes "(2 + 3) * 4")
+
+dividing : Gives "7 / 2" "3"
+dividing = is_reply (bytes "7 / 2")
+
+left_over : Gives "7 rem 2" "1"
+left_over = is_reply (bytes "7 rem 2")
+
+towards_zero : Gives "-7 / 2" "-3"
+towards_zero = is_reply (bytes "-7 / 2")
+
+negative_left_over : Gives "-7 rem 2" "-1"
+negative_left_over = is_reply (bytes "-7 rem 2")
+
+below_zero : Gives "-5 + 2" "-3"
+below_zero = is_reply (bytes "-5 + 2")
+
+left_to_right : Gives "10 - 3 - 2" "5"
+left_to_right = is_reply (bytes "10 - 3 - 2")
+
+by_zero : Gives "7 / 0" "Error: divide by zero"
+by_zero = is_reply (bytes "7 / 0")
+
+past_the_end : Gives "9223372036854775807 + 1" "Error: too large"
+past_the_end = is_reply (bytes "9223372036854775807 + 1")
+
+least : Gives "-9223372036854775808" "-9223372036854775808"
+least = is_reply (bytes "-9223372036854775808")
+
+unreadable : Gives "2 + + 3" "Error: cannot read"
+unreadable = is_reply (bytes "2 + + 3")
+
+empty : Gives "" "Error: cannot read"
+empty = is_reply (bytes "")

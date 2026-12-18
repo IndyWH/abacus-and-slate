@@ -1,0 +1,701 @@
+-- Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+-- Claims 8, 9 and 10: no save damages a file, and its reply is true.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.editor_core.specs.Claims use Claim10, Claim8, Claim9, InOneFolder
+from Rattle.editor_core.specs.Commands use Response, opens_file, refused, replies, respond, saves_file
+from Rattle.core.specs.Numbers.Decimal use of_natural
+from Rattle.editor_core.specs.Document use Document, State
+from Rattle.editor_core.specs.Markdown use write
+from Rattle.editor_core.specs.SafeSaves use
+    Ends, Fills, IsItsOwn, IsReplying, IsSafe, IsSettled, IsWhole, Printed, Since, Tried, Went, closes, fills, flushes,
+    has_failed, has_looked, has_more, has_replaced, has_rights, is_made, is_positive, is_saved, is_unsure, looks, makes,
+    nothing_yet, opens, opens_folder, reads, removes, replaces, replies as gives, some_more, was_taken, write_to
+from Rattle.editor_core.specs.Saving use
+    close_it, flush, folder, look_at, make_new, not_replaceable, open_folder, own_name, remove, rename_to, set_rights,
+    temporary, unsure
+use Rattle.editor_core.specs.Story as story
+from Rattle.editor_core.specs.Story use NoLineFeed, Phase, Story, open_to_read, stream_is_closed, waits
+from Rattle.std.specs.System.Io use Exchange, Reads, Writes, bytes_written, count_of
+from Rattle.std.specs.System.Linux use Appends, request
+from RattleDenotation.Platform use SystemRequest
+from RattleGenerated.Prelude use None, Option, Some
+from RattleGuarantees.Calls use is_named
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleLanguage.Options use any
+from native.Bool use eqb
+from native.List use drop, get_or, length, take, take-append-drop
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- Calls, one after the other
+
+-- A call by its request.
+asked : {request : SystemRequest} {before after : List Exchange} (it : Appends request before after)
+    → it.call.request ≡ request
+asked it = it.is_call.0
+
+wrote : {file : ℕ} {left : List ℕ} {before after : List Exchange} (it : Writes file left before after)
+    → it.call.request ≡ write_to file left
+wrote it i = record { name = it.name i; arguments = it.arguments i; sent = it.sent i }
+
+-- What a write took, and what is then left, are all that was left.
+written_and_left : {file : ℕ} {left : List ℕ} {before after : List Exchange} (it : Writes file left before after)
+    (count : ℕ) → it.call.result ≡ pos count → bytes_written it.call ++ drop count left ≡ left
+written_and_left {left = left} it count is =
+    (λ i. take (counted i) (get_or (it.sent i) 0 []) ++ drop count left) ∙ take-append-drop count left
+  where
+    counted : count_of it.call ≡ count
+    counted = ap (λ (result : ℤ). elim result [ pos n ↦ n | negsuc _ ↦ 0 ]) is
+
+more_written : (written gone left all : List ℕ) (rest : List ℕ)
+    → gone ++ rest ≡ left → written ++ left ≡ all → (written ++ gone) ++ rest ≡ all
+more_written written gone left all rest now so_far =
+    append_assoc written gone rest ∙ ap (written ++◌) now ∙ so_far
+
+-- `before` with one more call is `after`.
+abbrev Next : (before after : List Exchange) → Exchange → Type 0
+Next before after call = before ++ [ call ] ≡ after
+
+since_more : {before after : List Exchange} {unread : List ℕ} {s : State} {path : List ℕ} {its : List Exchange}
+    {call : Exchange}
+    → Since before unread s path its → Next before after call → Since after unread s path (its ++ [ call ])
+since_more {its = its} {call} since next = record {
+  earlier = since.earlier;
+  line = since.line;
+  are_all = sym next ∙ ap (◌++ [ call ]) since.are_all ∙ append_assoc since.earlier its [ call ];
+  is_whole = since.is_whole;
+  asks_to_save = since.asks_to_save;
+  story = since.story;
+}
+
+-- ---- Nothing was replaced
+
+any_more : (calls : List Exchange) (call : Exchange)
+    → any has_replaced calls ≡ false → has_replaced call ≡ false → any has_replaced (calls ++ [ call ]) ≡ false
+any_more [] call _ is = ap (◌|| false) is
+any_more (first ∷ rest) call are is =
+    let parts = neither (has_replaced first) (any has_replaced rest) are in
+    ap (◌|| any has_replaced (rest ++ [ call ])) parts.0 ∙ any_more rest call parts.1 is
+  where
+    neither : (a b : Bool) → a || b ≡ false → (a ≡ false) × (b ≡ false)
+    neither false b it = (refl, it)
+    neither true b it = absurd (cc only it)
+
+never : (call : Exchange) (request : SystemRequest)
+    → call.request ≡ request
+    → has_replaced (record call { request = request }) ≡ false
+    → has_replaced call ≡ false
+never call request is not = ap (λ it. has_replaced (record call { request = it })) is ∙ not
+
+tried_none : {path : List ℕ} (calls : List Exchange) → Tried path calls → any has_replaced calls ≡ false
+tried_none {path} _ (has_looked call is) = any_more [] call refl (never call (look_at path) is refl)
+tried_none {path} _ (was_taken calls call letter tried is _) =
+    any_more calls call (tried_none calls tried) (never call (make_new (temporary path letter)) is refl)
+
+fills_none : {path : List ℕ} {letter file : ℕ} (calls : List Exchange) (written : List ℕ)
+    → Fills path letter file calls written → any has_replaced calls ≡ false
+fills_none {path} {letter} _ _ (is_made calls call tried is _) =
+    any_more calls call (tried_none calls tried) (never call (make_new (temporary path letter)) is refl)
+fills_none {file = file} _ _ (has_rights calls call rights filled is) =
+    any_more calls call (fills_none calls _ filled) (never call (set_rights file rights) is refl)
+fills_none {file = file} _ _ (has_more calls call written left filled is _) =
+    any_more calls call (fills_none calls _ filled) (never call (write_to file left) is refl)
+
+-- ---- The save made its temporary file itself
+
+own_more : {path : List ℕ} {letter : ℕ} {its : List Exchange} (call : Exchange)
+    → IsItsOwn path letter its → IsItsOwn path letter (its ++ [ call ])
+own_more call own = record {
+  file = own.file;
+  trying = own.trying;
+  making = own.making;
+  rest = own.rest ++ [ call ];
+  are_tried = own.are_tried;
+  makes = own.makes;
+  is_made = own.is_made;
+  are_all = ap (◌++ [ call ]) own.are_all ∙ append_assoc own.trying (own.making ∷ own.rest) [ call ];
+}
+
+fills_own : {path : List ℕ} {letter file : ℕ} (calls : List Exchange) (written : List ℕ)
+    → Fills path letter file calls written → IsItsOwn path letter calls
+fills_own {file = file} _ _ (is_made calls call tried is gave) = record {
+  file = file; trying = calls; making = call; rest = []; are_tried = tried; makes = is; is_made = gave; are_all = refl;
+}
+fills_own _ _ (has_rights calls call rights filled is) = own_more call (fills_own calls _ filled)
+fills_own _ _ (has_more calls call written left filled is _) = own_more call (fills_own calls _ filled)
+
+-- ---- What is known at each phase
+
+abbrev IsError : List ℕ → Type 0
+IsError reply = (why : List ℕ) × (reply ≡ bytes "error: " ++ why)
+
+refused_is_error : (n : ℕ) → IsError (refused n)
+refused_is_error n = (bytes "Linux refused, number " ++ of_natural n, refl)
+
+-- The calls since a line that did not ask for a save.
+record SinceOther (calls : List Exchange) (unread : List ℕ) : Type 0 where
+  earlier : List Exchange
+  its : List Exchange
+  line : List ℕ
+  old : State
+  are_all : calls ≡ earlier ++ its
+  is_whole : NoLineFeed line
+  is_other : (path : List ℕ) → ¬ (respond old line ≡ saves_file path)
+  story : Story earlier (line ++ 10 ∷ unread) (waits old)
+
+-- A save that is giving up.
+record Fails (calls : List Exchange) (unread : List ℕ) (s : State) (path : List ℕ) (letter : ℕ) (reply : List ℕ)
+    : Type 0 where
+  its : List Exchange
+  since : Since calls unread s path its
+  is_own : IsItsOwn path letter its
+  none_replaced : any has_replaced its ≡ false
+  is_error : IsError reply
+
+-- The new file is in place, and these calls came after that.
+record InPlace (calls : List Exchange) (unread : List ℕ) (s : State) (path : List ℕ) (more : List Exchange)
+    : Type 0 where
+  whole : List Exchange
+  call : Exchange
+  letter : ℕ
+  file : ℕ
+  is_whole : IsWhole path letter file s.now whole
+  renames : call.request ≡ rename_to (temporary path letter) path
+  is_renamed : Went call
+  since : Since calls unread s path ((whole ++ [ call ]) ++ more)
+
+-- The reply to give once a file is closed.
+record Leaves (calls : List Exchange) (unread : List ℕ) (s : State) (file : ℕ) (reply : List ℕ) : Type 0 where
+  told : (after : List Exchange) (call : Exchange)
+      → Next calls after call
+      → call.request ≡ close_it file
+      → IsReplying after unread s (reply ++ [ 10 ])
+
+abbrev Known : List Exchange → List ℕ → Phase → Type 0
+Known calls unread (story.waits s) = Unit {0}
+Known calls unread (story.loads s file content) = SinceOther calls unread
+Known calls unread (story.looks s path) = Since calls unread s path []
+Known calls unread (story.tries s path rights letter) =
+    (its : List Exchange) × Since calls unread s path its × Tried path its
+Known calls unread (story.sets s path rights letter file) =
+    (its : List Exchange) × Since calls unread s path its × Fills path letter file its []
+Known calls unread (story.stores s path letter file left) =
+    (its : List Exchange) × (written : List ℕ) × Since calls unread s path its × Fills path letter file its written
+    × (written ++ left ≡ write s.now)
+Known calls unread (story.stored s path letter file) =
+    (filling : List Exchange) × (flushed : Exchange) × Since calls unread s path (filling ++ [ flushed ])
+    × Fills path letter file filling (write s.now)
+    × (flushed.request ≡ flush file)
+    × Went flushed
+Known calls unread (story.ready s path letter) =
+    (its : List Exchange) × (file : ℕ) × Since calls unread s path its × IsWhole path letter file s.now its
+Known calls unread (story.replaced s path) = InPlace calls unread s path []
+Known calls unread (story.settles s folder) =
+    (path : List ℕ) × (opened : Exchange) × InPlace calls unread s path [ opened ]
+    × (opened.request ≡ open_folder path)
+    × (opened.result ≡ pos folder)
+Known calls unread (story.abandons s path letter file reply) = Fails calls unread s path letter reply
+Known calls unread (story.discards s path letter reply) = Fails calls unread s path letter reply
+Known calls unread (story.leaves s file reply) = Leaves calls unread s file reply
+Known calls unread (story.answers s left) = IsReplying calls unread s left
+Known calls unread (story.ended s) = Unit {0}
+Known calls unread story.stopped = Unit {0}
+
+-- ---- From one phase to the next
+
+other_more : {before after : List Exchange} {unread : List ℕ} {call : Exchange}
+    → SinceOther before unread → Next before after call → SinceOther after unread
+other_more {call = call} since next = record {
+  earlier = since.earlier;
+  its = since.its ++ [ call ];
+  line = since.line;
+  old = since.old;
+  are_all = sym next ∙ ap (◌++ [ call ]) since.are_all ∙ append_assoc since.earlier since.its [ call ];
+  is_whole = since.is_whole;
+  is_other = since.is_other;
+  story = since.story;
+}
+
+other_replies : {calls : List Exchange} {unread : List ℕ} {s : State} (reply : List ℕ)
+    → SinceOther calls unread → IsReplying calls unread s (reply ++ [ 10 ])
+other_replies reply since = record {
+  earlier = since.earlier; its = since.its; printing = []; reply = reply; said = []; line = since.line;
+  old = since.old;
+  are_all = since.are_all ∙ sym (append-nil (since.earlier ++ since.its));
+  is_whole = since.is_whole;
+  story = since.story;
+  is_printed = nothing_yet;
+  is_reply = refl;
+  ends = λ path asks. absurd (since.is_other path asks);
+}
+
+other_leaves : {calls : List Exchange} {unread : List ℕ} {s : State} {file : ℕ} (reply : List ℕ)
+    → SinceOther calls unread → Leaves calls unread s file reply
+other_leaves reply since = record { told = λ after call next _. other_replies reply (other_more since next) }
+
+save_replies : {calls : List Exchange} {unread : List ℕ} {s : State} {path : List ℕ} {its : List Exchange}
+    (reply : List ℕ)
+    → Since calls unread s path its → Ends path s.now its reply → IsReplying calls unread s (reply ++ [ 10 ])
+save_replies {s = s} {path} {its} reply since ended = record {
+  earlier = since.earlier; its = its; printing = []; reply = reply; said = []; line = since.line; old = s;
+  are_all = since.are_all ∙ sym (append-nil (since.earlier ++ its));
+  is_whole = since.is_whole;
+  story = since.story;
+  is_printed = nothing_yet;
+  is_reply = refl;
+  ends = λ other asks.
+      let same : path ≡ other = cc only (since.asks_to_save, asks) in
+      (subst (λ it. Ends it s.now its reply) same ended, refl);
+}
+
+save_fails : {calls : List Exchange} {unread : List ℕ} {s : State} {path : List ℕ} {its : List Exchange}
+    (reply : List ℕ)
+    → Since calls unread s path its → any has_replaced its ≡ false → IsError reply
+    → IsReplying calls unread s (reply ++ [ 10 ])
+save_fails {s = s} {path} {its} reply since none (why, is) =
+    save_replies reply since (subst (Ends path s.now its) (sym is) (has_failed its why none))
+
+fails_more : {before after : List Exchange} {unread : List ℕ} {s : State} {path : List ℕ} {letter : ℕ}
+    {reply : List ℕ} {call : Exchange}
+    → Fails before unread s path letter reply → Next before after call → has_replaced call ≡ false
+    → Fails after unread s path letter reply
+fails_more {call = call} it next none = record {
+  its = it.its ++ [ call ];
+  since = since_more it.since next;
+  is_own = own_more call it.is_own;
+  none_replaced = any_more it.its call it.none_replaced none;
+  is_error = it.is_error;
+}
+
+-- A save that has filled its file this far, and then meets an error.
+fill_fails : {before after : List Exchange} {unread : List ℕ} {s : State} {path : List ℕ} {letter file : ℕ}
+    {its : List Exchange} {written : List ℕ} {call : Exchange} (reply : List ℕ)
+    → Since before unread s path its → Fills path letter file its written → Next before after call
+    → has_replaced call ≡ false → IsError reply
+    → Fails after unread s path letter reply
+fill_fails {its = its} {written} {call} reply since filled next none is = record {
+  its = its ++ [ call ];
+  since = since_more since next;
+  is_own = own_more call (fills_own its written filled);
+  none_replaced = any_more its call (fills_none its written filled) none;
+  is_error = is;
+}
+
+whole_own : {path : List ℕ} {letter file : ℕ} {document : Document} {its : List Exchange}
+    → IsWhole path letter file document its → IsItsOwn path letter its
+whole_own {path} {letter} it =
+    subst (IsItsOwn path letter) (sym it.are_all)
+      (own_more it.closed (own_more it.flushed (fills_own it.filling _ it.is_filled)))
+
+whole_none : {path : List ℕ} {letter file : ℕ} {document : Document} {its : List Exchange}
+    → IsWhole path letter file document its → any has_replaced its ≡ false
+whole_none {file = file} it =
+    ap (any has_replaced) it.are_all
+    ∙ any_more (it.filling ++ [ it.flushed ]) it.closed
+      (any_more it.filling it.flushed (fills_none it.filling _ it.is_filled)
+        (never it.flushed (flush file) it.flushes refl))
+      (never it.closed (close_it file) it.closes refl)
+
+did_not : (call : Exchange) (error : ℕ) → call.result ≡ negsuc error → has_replaced call ≡ false
+did_not call error is =
+    let named = is_named "rename" call.request.name in
+    ap (λ result. named && is_positive result) is ∙ and_false named
+  where
+    and_false : (b : Bool) → b && false ≡ false
+    and_false true = refl
+    and_false false = refl
+
+in_place_more : {before after : List Exchange} {unread : List ℕ} {s : State} {path : List ℕ}
+    {more : List Exchange} {call : Exchange}
+    → InPlace before unread s path more → Next before after call → InPlace after unread s path (more ++ [ call ])
+in_place_more {after = after} {unread} {s} {path} {more} {call} it next = record {
+  whole = it.whole; call = it.call; letter = it.letter; file = it.file;
+  is_whole = it.is_whole; renames = it.renames; is_renamed = it.is_renamed;
+  since =
+      subst (Since after unread s path) (append_assoc (it.whole ++ [ it.call ]) more [ call ])
+        (since_more it.since next);
+}
+
+in_place_unsure : {calls : List Exchange} {unread : List ℕ} {s : State} {path : List ℕ} {more : List Exchange}
+    → InPlace calls unread s path more → IsReplying calls unread s (unsure ++ [ 10 ])
+in_place_unsure {more = more} it =
+    save_replies unsure it.since (is_unsure it.whole more it.call it.letter it.file it.is_whole it.renames it.is_renamed)
+
+-- The temporary file is open, whether or not it gets an old file's rights.
+starts : {calls : List Exchange} {unread : List ℕ} {s : State} {path : List ℕ} {letter file : ℕ}
+    {its : List Exchange} (rights : Option ℕ)
+    → Since calls unread s path its → Fills path letter file its []
+    → Known calls unread (story.begins_to_store s path rights letter file)
+starts (Some _) since filled = (_, since, filled)
+starts None since filled = (_, _, since, filled, refl)
+
+history : (calls : List Exchange) (unread : List ℕ) (phase : Phase) → Story calls unread phase
+    → Known calls unread phase
+history _ _ _ story.begins = tt
+history _ _ _ (story.listens _ _ _ _ _ _ _ _ _ _) = tt
+history _ _ _ (story.hears_the_end _ _ _ _ _ _ _ _ _) = tt
+history _ _ _ (story.cannot_listen _ _ _ _ _ _ _ _ _) = tt
+history _ _ _ (story.cannot_print _ _ _ _ _ _ _ _ _) = tt
+history _ _ _ (story.has_answered _ _ _ _) = tt
+history _ _ _ (story.handles calls line _ s _ reply told whole is) =
+    record {
+      earlier = calls; its = []; printing = []; reply = reply; said = []; line = line; old = s;
+      are_all = sym (append-nil (calls ++ []) ∙ append-nil calls);
+      is_whole = whole; story = told; is_printed = nothing_yet; is_reply = refl;
+      ends = λ path asks. absurd (cc only (is, asks));
+    }
+history _ _ _ (story.opens before _ line _ s _ _ told whole is it _ _) =
+    (record {
+      earlier = before; its = [ it.call ]; line = line; old = s; are_all = sym it.is_next; is_whole = whole;
+      is_other = λ _ asks. absurd (cc only (is, asks)); story = told;
+    })
+history _ _ _ (story.opens_a_stream before _ line _ s _ _ told whole is it _ _) =
+    other_leaves stream_is_closed (record {
+      earlier = before; its = [ it.call ]; line = line; old = s; are_all = sym it.is_next; is_whole = whole;
+      is_other = λ _ asks. absurd (cc only (is, asks)); story = told;
+    })
+history _ _ _ (story.cannot_open before _ line _ s _ error told whole is it _) =
+    other_replies (refused (suc error)) (record {
+      earlier = before; its = [ it.call ]; line = line; old = s; are_all = sym it.is_next; is_whole = whole;
+      is_other = λ _ asks. absurd (cc only (is, asks)); story = told;
+    })
+history _ _ _ (story.loads_more _ _ _ _ _ _ _ _ told it _) = other_more (history _ _ _ told) it.is_next
+history _ _ _ (story.has_loaded _ _ _ _ _ _ _ told it _) =
+    other_leaves _ (other_more (history _ _ _ told) it.is_next)
+history _ _ _ (story.cannot_load _ _ _ _ _ _ _ _ told it _) =
+    other_leaves _ (other_more (history _ _ _ told) it.is_next)
+history _ _ _ (story.saves calls line _ _ _ told whole is) =
+    record {
+      earlier = calls; line = line; are_all = sym (append-nil calls); is_whole = whole; asks_to_save = is; story = told;
+    }
+history _ _ _ (story.finds_old _ _ _ _ _ _ _ told it _ _) =
+    ([ it.call ], since_more (history _ _ _ told) it.is_next, has_looked it.call (asked it))
+history _ _ _ (story.finds_none _ _ _ _ _ told it _) =
+    ([ it.call ], since_more (history _ _ _ told) it.is_next, has_looked it.call (asked it))
+history _ _ _ (story.may_not_replace _ _ _ _ path _ told it _ _) =
+    save_fails {path = path} not_replaceable (since_more (history _ _ _ told) it.is_next)
+      (tried_none [ it.call ] (has_looked it.call (asked it)))
+      (bytes "the old file is read-only, or not an ordinary file", refl)
+history _ _ _ (story.cannot_look _ _ _ _ path error told it _) =
+    save_fails {path = path} (refused (suc error)) (since_more (history _ _ _ told) it.is_next)
+      (tried_none [ it.call ] (has_looked it.call (asked it))) (refused_is_error (suc error))
+history _ _ _ (story.makes _ _ _ _ _ rights _ _ told it is _) =
+    let (its, since, tried) = history _ _ _ told in
+    starts rights (since_more since it.is_next) (is_made its it.call tried (asked it) is)
+history _ _ _ (story.makes_a_stream _ _ _ _ _ _ _ _ told it is _) =
+    let (its, since, tried) = history _ _ _ told in
+    let filled = is_made its it.call tried (asked it) is in
+    record {
+      its = its ++ [ it.call ]; since = since_more since it.is_next; is_own = fills_own _ _ filled;
+      none_replaced = fills_none _ _ filled; is_error = (bytes "a standard stream is closed", refl);
+    }
+history _ _ _ (story.is_taken _ _ _ _ _ _ letter told it is) =
+    let (its, since, tried) = history _ _ _ told in
+    (its ++ [ it.call ], since_more since it.is_next, was_taken its it.call letter tried (asked it) is)
+history _ _ _ (story.cannot_make _ _ _ _ path _ letter error told it _) =
+    let (its, since, tried) = history _ _ _ told in
+    save_fails (refused (suc error)) (since_more since it.is_next)
+      (any_more its it.call (tried_none its tried) (never it.call (make_new (temporary path letter)) (asked it) refl))
+      (refused_is_error (suc error))
+history _ _ _ (story.has_set _ _ _ _ _ rights _ _ _ told it _) =
+    let (its, since, filled) = history _ _ _ told in
+    (its ++ [ it.call ], [], since_more since it.is_next, has_rights its it.call rights filled (asked it), refl)
+history _ _ _ (story.cannot_set _ _ _ _ _ rights _ file error told it _) =
+    let (its, since, filled) = history _ _ _ told in
+    fill_fails (refused (suc error)) since filled it.is_next (never it.call (set_rights file rights) (asked it) refl)
+      (refused_is_error (suc error))
+history _ _ _ (story.stores_more _ _ _ _ _ _ _ count left told it is) =
+    let (its, written, since, filled, are_all) = history _ _ _ told in
+    (its ++ [ it.call ], written ++ bytes_written it.call, since_more since it.is_next,
+      has_more its it.call written left filled (wrote it) (count, is),
+      more_written written (bytes_written it.call) left _ (drop count left) (written_and_left it count is) are_all)
+history _ _ _ (story.cannot_store _ _ _ _ _ _ file error left told it _) =
+    let (its, written, since, filled, _) = history _ _ _ told in
+    fill_fails (refused (suc error)) since filled it.is_next (never it.call (write_to file left) (wrote it) refl)
+      (refused_is_error (suc error))
+history _ _ _ (story.has_stored _ _ _ _ path letter file count told it is) =
+    let (its, written, since, filled, are_all) = history _ _ _ told in
+    (its, it.call, since_more since it.is_next,
+      subst (Fills path letter file its) (sym (append-nil written) ∙ are_all) filled, asked it, (count, is))
+history _ _ _ (story.cannot_flush _ _ _ _ _ _ file error told it _) =
+    let (its, written, since, filled, _) = history _ _ _ told in
+    fill_fails (refused (suc error)) since filled it.is_next (never it.call (flush file) (asked it) refl)
+      (refused_is_error (suc error))
+history _ _ _ (story.is_ready _ _ _ _ _ _ file count told it is) =
+    let (filling, flushed, since, filled, flushes_it, went) = history _ _ _ told in
+    (_, file, since_more since it.is_next, record {
+      filling = filling; flushed = flushed; closed = it.call; is_filled = filled; flushes = flushes_it;
+      is_flushed = went; closes = asked it; is_closed = (count, is); are_all = refl;
+    })
+history _ _ _ (story.cannot_close _ _ _ _ _ _ file error told it _) =
+    let (filling, flushed, since, filled, flushes_it, went) = history _ _ _ told in
+    record {
+      its = (filling ++ [ flushed ]) ++ [ it.call ];
+      since = since_more since it.is_next;
+      is_own = own_more it.call (own_more flushed (fills_own _ _ filled));
+      none_replaced =
+          any_more (filling ++ [ flushed ]) it.call
+            (any_more filling flushed (fills_none _ _ filled) (never flushed (flush file) flushes_it refl))
+            (never it.call (close_it file) (asked it) refl);
+      is_error = refused_is_error (suc error);
+    }
+history _ _ _ (story.replaces _ _ _ _ _ letter count told it is) =
+    let (its, file, since, is_whole) = history _ _ _ told in
+    record {
+      whole = its; call = it.call; letter = letter; file = file; is_whole = is_whole; renames = asked it;
+      is_renamed = (count, is);
+      since = subst (Since _ _ _ _) (sym (append-nil (its ++ [ it.call ]))) (since_more since it.is_next);
+    }
+history _ _ _ (story.cannot_replace _ _ _ _ _ _ error told it is) =
+    let (its, file, since, is_whole) = history _ _ _ told in
+    record {
+      its = its ++ [ it.call ]; since = since_more since it.is_next; is_own = own_more it.call (whole_own is_whole);
+      none_replaced = any_more its it.call (whole_none is_whole) (did_not it.call error is);
+      is_error = refused_is_error (suc error);
+    }
+history _ _ _ (story.opens_folder _ _ _ _ path _ told it is) =
+    (path, it.call, in_place_more (history _ _ _ told) it.is_next, asked it, is)
+history _ _ _ (story.cannot_open_folder _ _ _ _ _ _ told it _) =
+    in_place_unsure (in_place_more (history _ _ _ told) it.is_next)
+history _ _ _ (story.has_settled _ _ _ _ file count told it is) =
+    let (path, opened, in_place, opens_it, is_open) = history _ _ _ told in
+    record {
+      told = λ last closed next closes_it.
+          let all = in_place_more (in_place_more in_place it.is_next) next in
+          save_replies (bytes "ok") all.since (is_saved all.whole _ all.call all.letter all.file all.is_whole all.renames
+            all.is_renamed (record {
+              folder = file; opened = opened; flushed = it.call; closed = closed; opens = opens_it; is_open = is_open;
+              flushes = asked it; is_flushed = (count, is); closes = closes_it; are_all = refl;
+            }));
+    }
+history _ _ _ (story.cannot_settle _ _ _ _ _ _ told it _) =
+    let (path, opened, in_place, _, _) = history _ _ _ told in
+    record { told = λ last closed next _. in_place_unsure (in_place_more (in_place_more in_place it.is_next) next) }
+history _ _ _ (story.gives_up _ _ _ _ _ _ file _ told it) =
+    fails_more (history _ _ _ told) it.is_next (never it.call (close_it file) (asked it) refl)
+history _ _ _ (story.removes _ _ _ _ path letter reply told it) =
+    let known = history _ _ _ told in
+    save_fails reply (since_more known.since it.is_next)
+      (any_more known.its it.call known.none_replaced (never it.call (remove (temporary path letter)) (asked it) refl))
+      known.is_error
+history _ _ _ (story.closes _ _ _ _ _ _ told it) =
+    let known = history _ _ _ told in known.told _ it.call it.is_next (asked it)
+history _ _ _ (story.prints _ _ _ _ count left told it is) =
+    let known = history _ _ _ told in
+    record {
+      earlier = known.earlier; its = known.its; printing = known.printing ++ [ it.call ]; reply = known.reply;
+      said = known.said ++ bytes_written it.call; line = known.line; old = known.old;
+      are_all =
+          sym it.is_next ∙ ap (◌++ [ it.call ]) known.are_all
+          ∙ append_assoc (known.earlier ++ known.its) known.printing [ it.call ];
+      is_whole = known.is_whole; story = known.story;
+      is_printed = some_more known.printing it.call known.said left known.is_printed (wrote it) (count, is);
+      is_reply =
+          more_written known.said (bytes_written it.call) left _ (drop count left) (written_and_left it count is)
+            known.is_reply;
+      ends = known.ends;
+    }
+
+pub claim9 : Claim9
+claim9 calls unread s left told = history calls unread (story.answers s left) told
+
+-- ---- Every call, with all those before it
+
+abbrev Each : List Exchange → Type 0
+Each calls = (before after : List Exchange) (call : Exchange) → calls ≡ before ++ call ∷ after → IsSafe before call
+
+no_call : {call : Exchange} {after : List Exchange} (before : List Exchange) → ¬ ([] ≡ before ++ call ∷ after)
+no_call [] is = cc only is
+no_call (_ ∷ _) is = cc only is
+
+-- The call is either the last one, or one of those before it.
+last_or_not : (calls before after : List Exchange) (last call : Exchange)
+    → calls ++ [ last ] ≡ before ++ call ∷ after
+    → ((calls ≡ before) × (last ≡ call)) ⊎ ((rest : List Exchange) × (calls ≡ before ++ call ∷ rest))
+last_or_not [] [] after last call is = inl (refl, cc only is)
+last_or_not [] (first ∷ before) after last call is =
+    let rest : [] ≡ before ++ call ∷ after = cc only is in
+    absurd (no_call before rest)
+last_or_not (first ∷ calls) [] after last call is =
+    let same : first ≡ call = cc only is in
+    inr (calls, ap (◌∷ calls) same)
+last_or_not (first ∷ calls) (other ∷ before) after last call is =
+    let same : first ≡ other = cc only is in
+    let rest : calls ++ [ last ] ≡ before ++ call ∷ after = cc only is in
+    elim (last_or_not calls before after last call rest) [
+      | inl (all, here) ↦ inl ((λ i. same i ∷ all i), here)
+      | inr (more, all) ↦ inr (more, λ i. same i ∷ all i)
+    ]
+
+each_more : {earlier later : List Exchange} {last : Exchange}
+    → Each earlier → IsSafe earlier last → Next earlier later last → Each later
+each_more {earlier = earlier} {last = last} each safe_last next before after call is =
+    elim (last_or_not earlier before after last call (next ∙ is)) [
+      | inl (all, here) ↦ subst (λ them. IsSafe them call) all (subst (IsSafe earlier) here safe_last)
+      | inr (rest, all) ↦ each before rest call all
+    ]
+
+safe : (calls : List Exchange) (unread : List ℕ) (phase : Phase) → Story calls unread phase → Each calls
+safe _ _ _ story.begins = λ before _ _ is. absurd (no_call before is)
+safe _ _ _ (story.handles _ _ _ _ _ _ told _ _) = safe _ _ _ told
+safe _ _ _ (story.saves _ _ _ _ _ told _ _) = safe _ _ _ told
+safe _ _ _ (story.has_answered _ _ _ told) = safe _ _ _ told
+safe _ _ _ (story.listens _ _ _ _ _ _ told _ it _) =
+    each_more (safe _ _ _ told) (reads _ _ it.name it.arguments) it.is_next
+safe _ _ _ (story.hears_the_end _ _ _ _ _ told _ it _) =
+    each_more (safe _ _ _ told) (reads _ _ it.name it.arguments) it.is_next
+safe _ _ _ (story.cannot_listen _ _ _ _ _ _ told it _) =
+    each_more (safe _ _ _ told) (reads _ _ it.name it.arguments) it.is_next
+safe _ _ _ (story.loads_more _ _ _ _ _ _ _ _ told it _) =
+    each_more (safe _ _ _ told) (reads _ _ it.name it.arguments) it.is_next
+safe _ _ _ (story.has_loaded _ _ _ _ _ _ _ told it _) =
+    each_more (safe _ _ _ told) (reads _ _ it.name it.arguments) it.is_next
+safe _ _ _ (story.cannot_load _ _ _ _ _ _ _ _ told it _) =
+    each_more (safe _ _ _ told) (reads _ _ it.name it.arguments) it.is_next
+safe _ _ _ (story.opens _ _ _ _ _ path _ told _ _ it _ _) =
+    each_more (safe _ _ _ told) (opens path (asked it)) it.is_next
+safe _ _ _ (story.opens_a_stream _ _ _ _ _ path _ told _ _ it _ _) =
+    each_more (safe _ _ _ told) (opens path (asked it)) it.is_next
+safe _ _ _ (story.cannot_open _ _ _ _ _ path _ told _ _ it _) =
+    each_more (safe _ _ _ told) (opens path (asked it)) it.is_next
+safe _ _ _ (story.finds_old _ _ _ _ path _ _ told it _ _) =
+    each_more (safe _ _ _ told) (looks path (asked it)) it.is_next
+safe _ _ _ (story.may_not_replace _ _ _ _ path _ told it _ _) =
+    each_more (safe _ _ _ told) (looks path (asked it)) it.is_next
+safe _ _ _ (story.finds_none _ _ _ _ path told it _) =
+    each_more (safe _ _ _ told) (looks path (asked it)) it.is_next
+safe _ _ _ (story.cannot_look _ _ _ _ path _ told it _) =
+    each_more (safe _ _ _ told) (looks path (asked it)) it.is_next
+safe _ _ _ (story.makes _ _ _ _ path _ letter _ told it _ _) =
+    each_more (safe _ _ _ told) (makes path letter (asked it)) it.is_next
+safe _ _ _ (story.makes_a_stream _ _ _ _ path _ letter _ told it _ _) =
+    each_more (safe _ _ _ told) (makes path letter (asked it)) it.is_next
+safe _ _ _ (story.is_taken _ _ _ _ path _ letter told it _) =
+    each_more (safe _ _ _ told) (makes path letter (asked it)) it.is_next
+safe _ _ _ (story.cannot_make _ _ _ _ path _ letter _ told it _) =
+    each_more (safe _ _ _ told) (makes path letter (asked it)) it.is_next
+safe _ _ _ (story.has_set _ _ _ _ _ rights _ _ _ told it _) =
+    each_more (safe _ _ _ told)
+      (let (its, since, filled) = history _ _ _ told in
+      fills _ _ _ _ _ its [] since filled (inl (rights, asked it)))
+      it.is_next
+safe _ _ _ (story.cannot_set _ _ _ _ _ rights _ _ _ told it _) =
+    each_more (safe _ _ _ told)
+      (let (its, since, filled) = history _ _ _ told in
+      fills _ _ _ _ _ its [] since filled (inl (rights, asked it)))
+      it.is_next
+safe _ _ _ (story.stores_more _ _ _ _ _ _ _ _ left told it _) =
+    each_more (safe _ _ _ told)
+      (let (its, written, since, filled, _) = history _ _ _ told in
+      fills _ _ _ _ _ its written since filled (inr (left, wrote it)))
+      it.is_next
+safe _ _ _ (story.cannot_store _ _ _ _ _ _ _ _ left told it _) =
+    each_more (safe _ _ _ told)
+      (let (its, written, since, filled, _) = history _ _ _ told in
+      fills _ _ _ _ _ its written since filled (inr (left, wrote it)))
+      it.is_next
+safe _ _ _ (story.has_stored _ _ _ _ _ _ file _ told it _) =
+    each_more (safe _ _ _ told) (flushes file (asked it)) it.is_next
+safe _ _ _ (story.cannot_flush _ _ _ _ _ _ file _ told it _) =
+    each_more (safe _ _ _ told) (flushes file (asked it)) it.is_next
+safe _ _ _ (story.has_settled _ _ _ _ file _ told it _) =
+    each_more (safe _ _ _ told) (flushes file (asked it)) it.is_next
+safe _ _ _ (story.cannot_settle _ _ _ _ file _ told it _) =
+    each_more (safe _ _ _ told) (flushes file (asked it)) it.is_next
+safe _ _ _ (story.is_ready _ _ _ _ _ _ file _ told it _) =
+    each_more (safe _ _ _ told) (closes file (asked it)) it.is_next
+safe _ _ _ (story.cannot_close _ _ _ _ _ _ file _ told it _) =
+    each_more (safe _ _ _ told) (closes file (asked it)) it.is_next
+safe _ _ _ (story.gives_up _ _ _ _ _ _ file _ told it) =
+    each_more (safe _ _ _ told) (closes file (asked it)) it.is_next
+safe _ _ _ (story.closes _ _ _ _ file _ told it) =
+    each_more (safe _ _ _ told) (closes file (asked it)) it.is_next
+safe _ _ _ (story.replaces _ _ _ _ _ _ _ told it _) =
+    each_more (safe _ _ _ told)
+      (let (its, file, since, whole) = history _ _ _ told in
+      replaces _ _ _ _ file its since whole (asked it))
+      it.is_next
+safe _ _ _ (story.cannot_replace _ _ _ _ _ _ _ told it _) =
+    each_more (safe _ _ _ told)
+      (let (its, file, since, whole) = history _ _ _ told in
+      replaces _ _ _ _ file its since whole (asked it))
+      it.is_next
+safe _ _ _ (story.opens_folder _ _ _ _ path _ told it _) =
+    each_more (safe _ _ _ told) (opens_folder path (asked it)) it.is_next
+safe _ _ _ (story.cannot_open_folder _ _ _ _ path _ told it _) =
+    each_more (safe _ _ _ told) (opens_folder path (asked it)) it.is_next
+safe _ _ _ (story.removes _ _ _ _ _ _ _ told it) =
+    each_more (safe _ _ _ told)
+      (let known = history _ _ _ told in
+      removes _ _ _ _ known.its known.since known.is_own (asked it))
+      it.is_next
+safe _ _ _ (story.prints _ _ _ _ _ left told it _) =
+    each_more (safe _ _ _ told) (gives left (wrote it)) it.is_next
+safe _ _ _ (story.cannot_print _ _ _ _ _ left told it _) =
+    each_more (safe _ _ _ told) (gives left (wrote it)) it.is_next
+
+pub claim8 : Claim8
+claim8 = safe
+
+-- ---- One folder
+
+splits_in_two : (path : List ℕ) → folder path ++ own_name path ≡ path
+splits_in_two [] = refl
+splits_in_two (byte ∷ rest) = go (any (eqb 47) (byte ∷ rest)) (splits_in_two rest)
+  where
+    go : (b : Bool) → folder rest ++ own_name rest ≡ rest
+        → cond b (byte ∷ folder rest) [] ++ cond b (own_name rest) (byte ∷ rest) ≡ byte ∷ rest
+    go true is = ap (byte ∷◌) is
+    go false _ = refl
+
+no_slash : (path : List ℕ) → any (eqb 47) (own_name path) ≡ false
+no_slash [] = refl
+no_slash (byte ∷ rest) = go (any (eqb 47) (byte ∷ rest)) refl (no_slash rest)
+  where
+    go : (b : Bool) → any (eqb 47) (byte ∷ rest) ≡ b → any (eqb 47) (own_name rest) ≡ false
+        → any (eqb 47) (cond b (own_name rest) (byte ∷ rest)) ≡ false
+    go true _ is = is
+    go false is _ = is
+
+-- The folder of a name without a slash is empty.
+folder_of_name : (name : List ℕ) → any (eqb 47) name ≡ false → folder name ≡ []
+folder_of_name [] _ = refl
+folder_of_name (byte ∷ rest) is = ap (λ b. cond b (byte ∷ folder rest) []) is
+
+either_way : (a b c : Bool) → a || b ≡ true → (b ≡ true → c ≡ true) → a || c ≡ true
+either_way true _ _ _ _ = refl
+either_way false b c is later = later is
+
+-- A slash of the path is one of its folder too.
+keeps_slash : (path name : List ℕ) → any (eqb 47) path ≡ true → any (eqb 47) (folder path ++ name) ≡ true
+keeps_slash [] name is = absurd (cc only is)
+keeps_slash (byte ∷ rest) name is =
+    ap (λ b. any (eqb 47) (cond b (byte ∷ folder rest) [] ++ name)) is
+    ∙ either_way (eqb 47 byte) (any (eqb 47) rest) _ is (keeps_slash rest name)
+
+folder_with : (path name : List ℕ) → any (eqb 47) name ≡ false → folder (folder path ++ name) ≡ folder path
+folder_with [] name is = folder_of_name name is
+folder_with (byte ∷ rest) name is = go (any (eqb 47) (byte ∷ rest)) refl (folder_with rest name is)
+  where
+    go : (b : Bool) → any (eqb 47) (byte ∷ rest) ≡ b → folder (folder rest ++ name) ≡ folder rest
+        → folder (cond b (byte ∷ folder rest) [] ++ name) ≡ cond b (byte ∷ folder rest) []
+    go false _ _ = folder_of_name name is
+    go true has later =
+        ap (λ b. cond b (byte ∷ folder (folder rest ++ name)) [])
+          (either_way (eqb 47 byte) (any (eqb 47) rest) _ has (keeps_slash rest name))
+        ∙ ap (byte ∷◌) later
+
+no_slash_in : (letter : ℕ) → letter ≢ 47 → eqb 47 letter || false ≡ false
+no_slash_in letter differs = grind_qf only differs
+
+pub claim10 : Claim10
+claim10 path letter differs = record {
+  splits = splits_in_two path;
+  is_a_name = no_slash path;
+  same_folder = folder_with path _ (no_slash_in letter differs);
+}

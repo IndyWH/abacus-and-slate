@@ -1,0 +1,110 @@
+// Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Writes a document as Markdown, and reads one.
+
+use crate::document::{Cell, Marks};
+
+ghost { use Rattle.editor_core.specs.Markdown as markdown };
+ghost { use Rattle.editor_core.specs.Document as document };
+
+/// Why some bytes are not a document.
+#[derive(Clone, Copy)]
+pub enum Problem {
+    NotText,
+    TooManyStars,
+    Unclosed,
+}
+
+const PLAIN: Marks = Marks { bold: false, italic: false };
+
+/// The characters of some UTF-8.
+pub fn decode(bytes: &[u8]) -> Option<Vec<char>>
+    ensures { result ≡ markdown.decode bytes.now }
+{
+    let Ok(text) = std::str::from_utf8(bytes) else { return None };
+    let mut letters = Vec::new();
+    for letter in text.chars() {
+        letters.push(letter);
+    }
+    Some(letters)
+}
+
+fn push_stars(text: &mut String, old: Marks, new: Marks)
+    ensures { text.new ≡ text.old ++ specs.encode_all (markdown.stars old new) }
+{
+    if old.bold != new.bold {
+        text.push('*');
+        text.push('*');
+    }
+    if old.italic != new.italic {
+        text.push('*');
+    }
+}
+
+pub fn write(cells: &[Cell]) -> Vec<u8>
+    ensures { result ≡ markdown.write cells.now }
+{
+    let mut text = String::new();
+    let mut marks = PLAIN;
+    for &cell in cells {
+        push_stars(&mut text, marks, cell.marks);
+        if cell.letter == '*' || cell.letter == '\\' {
+            text.push('\\');
+        }
+        text.push(cell.letter);
+        marks = cell.marks;
+    }
+    push_stars(&mut text, marks, PLAIN);
+    text.into_bytes()
+}
+
+fn switched(marks: Marks, stars: u8) -> Marks
+    ensures { result ≡ markdown.switched marks stars }
+{
+    Marks {
+        bold: (stars > 1) != marks.bold,
+        italic: (stars == 1 || stars == 3) != marks.italic,
+    }
+}
+
+pub fn read(bytes: &[u8]) -> Result<Vec<Cell>, Problem>
+    ensures { result ≡ markdown.read bytes.now }
+{
+    let Some(letters) = decode(bytes) else { return Err(Problem::NotText) };
+    let mut cells = Vec::new();
+    let mut marks = PLAIN;
+    let mut stars = 0;
+    let mut after_backslash = false;
+    for &letter in &letters {
+        if after_backslash {
+            if !letter.is_ascii_punctuation() {
+                cells.push(Cell { letter: '\\', marks });
+            }
+            cells.push(Cell { letter, marks });
+            stars = 0;
+            after_backslash = false;
+        } else if letter == '*' {
+            if stars >= 3 {
+                return Err(Problem::TooManyStars);
+            }
+            stars += 1;
+        } else {
+            marks = switched(marks, stars);
+            stars = 0;
+            if letter == '\\' {
+                after_backslash = true;
+            } else {
+                cells.push(Cell { letter, marks });
+            }
+        }
+    }
+    if after_backslash {
+        cells.push(Cell { letter: '\\', marks });
+    } else {
+        marks = switched(marks, stars);
+    }
+    if marks.bold || marks.italic {
+        return Err(Problem::Unclosed);
+    }
+    Ok(cells)
+}

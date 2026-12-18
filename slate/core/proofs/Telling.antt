@@ -1,0 +1,333 @@
+-- Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+-- What one more system call adds to the story.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.editor_core.specs.Commands use
+    Response, can_save, is_path, loaded_reply, loaded_state, opens_file, refused, replies, respond, saves_file
+from Rattle.editor_core.specs.Document use State
+from Rattle.editor_core.specs.Inside use Asked, Holds, IsError, IsGood, LoadedOr, Responds
+from Rattle.editor_core.specs.Markdown use read, write
+from Rattle.editor_core.specs.Saving use
+    close_it, facts_of, flush, folder, look_at, make_new, open_folder, remove, rename_to, rights_of, set_rights,
+    temporary
+from Rattle.editor_core.specs.Story use
+    NoLineFeed, Story, Working, abandons, answers, begins_to_store, cannot_close, cannot_flush, cannot_listen,
+    cannot_load, cannot_look, cannot_make, cannot_open, cannot_open_folder, cannot_print, cannot_replace, cannot_set,
+    cannot_settle, cannot_store, closes, discards, finds_old, gives_up, handles, has_answered, has_loaded, has_set,
+    has_settled, has_stored, hears_the_end, is_ready, leaves, listens, loads, loads_more, looks, makes, makes_a_stream,
+    may_not_replace, open_to_read, opens, opens_a_stream, opens_folder, prints, ready, removes, replaced, replaces, sets,
+    settles, stopped, stored, stores, stores_more, stream_is_closed, tries, waits
+from Rattle.editor_core.types use Load, Reply, Store, document-Editor as Editor
+from Rattle.std.specs.Lemmas.Io use count_is
+from Rattle.std.specs.System.Io use
+    Exchange, Reads, StartsWith, Writes, bytes_read, count_of, decode
+from Rattle.std.specs.System.Linux use Appends, IsCall, ends_at_first_zero, is_string, request
+from Rattle.std.types use io-Errno
+from RattleDenotation.Platform use SystemRequest
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
+from RattleIntegers.Integer use magnitude, negsuc, pos, positive_part, ℤ, ◌<ℤ◌, ◌≤ℤ◌
+from RattleLanguage.Options use all, any
+from native.Bool use eqb, leb, ltb
+from native.List use drop, length, length-append, take
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub as_result : ℤ → Result ℕ io-Errno
+as_result = decode Ok λ error. Err (record { field-0 = error })
+
+pub was_count : (answer : ℤ) (count : ℕ) → as_result answer ≡ Ok count → answer ≡ pos count
+was_count (pos own) count is = let same : own ≡ count = cc only is in ap pos same
+was_count (negsuc _) _ is = absurd (cc only is)
+
+pub was_error : (answer : ℤ) (error : io-Errno) → as_result answer ≡ Err error
+    → (n : ℕ) × (answer ≡ negsuc n) × (error.field-0 ≡ suc n)
+was_error (pos _) _ is = absurd (cc only is)
+was_error (negsuc n) error is = (n, refl, (cc only is))
+
+pub not_zero : (n : ℕ) → ¬ (n ≡ 0) → (m : ℕ) × (n ≡ suc m)
+not_zero zero is = absurd (is refl)
+not_zero (suc m) _ = (m, refl)
+
+pub nothing_left : (left : List ℕ) → length left ≤ 0 → left ≡ []
+nothing_left [] _ = refl
+nothing_left (_ ∷ _) is = absurd omega
+
+-- What a read left in the buffer.
+pub received : {file size : ℕ} {before after : List Exchange} (it : Reads file size before after)
+    (buffer : List ℕ) (count : ℕ)
+    → StartsWith buffer it.call
+    → it.call.result ≡ pos count
+    → take count buffer ≡ bytes_read it.call
+received it buffer count starts is = ap (λ n. take n buffer) (sym (count_is it.call count is)) ∙ starts
+
+-- ---- Every call keeps `Working`, whatever Linux answers.
+
+mod _ {before after : List Exchange} {unread : List ℕ} {s : State} where
+  pub listening_works : {size : ℕ} → Story before unread (waits s) → NoLineFeed unread → Reads 0 size before after
+      → Working after
+  listening_works {size} story part it = go it.call.result refl
+    where
+      go : (answer : ℤ) → it.call.result ≡ answer → Working after
+      go (pos zero) is = (_, _, hears_the_end _ _ _ _ _ story part it is)
+      go (pos (suc n)) is = (_, _, listens _ _ _ _ _ _ story part it is)
+      go (negsuc n) is = (_, _, cannot_listen _ _ _ _ _ _ story it is)
+
+  pub loading_works : {file size : ℕ} {content : List ℕ}
+      → Story before unread (loads s file content) → Reads file size before after → Working after
+  loading_works {file} {size} {content} story it = go it.call.result refl
+    where
+      go : (answer : ℤ) → it.call.result ≡ answer → Working after
+      go (pos zero) is = (_, _, has_loaded _ _ _ _ _ _ _ story it is)
+      go (pos (suc n)) is = (_, _, loads_more _ _ _ _ _ _ _ _ story it is)
+      go (negsuc n) is = (_, _, cannot_load _ _ _ _ _ _ _ _ story it is)
+
+  pub looking_works : {path : List ℕ}
+      → Story before unread (looks s path) → Appends (look_at path) before after → Working after
+  looking_works {path} story it = go it.call.result refl
+    where
+      found : (n : ℕ) → it.call.result ≡ pos n → (rights : Option ℕ) → rights_of (facts_of it.call) ≡ rights
+          → Working after
+      found n is (Some rights) are = (_, _, finds_old _ _ _ _ _ _ _ story it is are)
+      found n is None are = (_, _, may_not_replace _ _ _ _ _ _ story it is are)
+
+      go : (answer : ℤ) → it.call.result ≡ answer → Working after
+      go (pos n) is = found n is (rights_of (facts_of it.call)) refl
+      go (negsuc n) is = (_, _, cannot_look _ _ _ _ _ _ story it is)
+
+  pub making_works : {path : List ℕ} {rights : Option ℕ} {letter : ℕ}
+      → Story before unread (tries s path rights letter)
+      → Appends (make_new (temporary path letter)) before after
+      → Working after
+  making_works {path} {rights} {letter} story it = go it.call.result refl
+    where
+      sized : (file : ℕ) → it.call.result ≡ pos file → (b : Bool) → ltb file 3 ≡ b → Working after
+      sized file is true small = (_, _, makes_a_stream _ _ _ _ _ _ _ _ story it is (grind only small))
+      sized file is false large = (_, _, makes _ _ _ _ _ _ _ _ story it is (grind only large))
+
+      go : (answer : ℤ) → it.call.result ≡ answer → Working after
+      go (pos file) is = sized file is (ltb file 3) refl
+      go (negsuc n) is = (_, _, cannot_make _ _ _ _ _ _ _ _ story it is)
+
+  pub setting_works : {path : List ℕ} {rights letter file : ℕ}
+      → Story before unread (sets s path rights letter file)
+      → Appends (set_rights file rights) before after
+      → Working after
+  setting_works story it = go it.call.result refl
+    where
+      go : (answer : ℤ) → it.call.result ≡ answer → Working after
+      go (pos n) is = (_, _, has_set _ _ _ _ _ _ _ _ _ story it is)
+      go (negsuc n) is = (_, _, cannot_set _ _ _ _ _ _ _ _ _ story it is)
+
+  pub storing_works : {path : List ℕ} {letter file : ℕ} {left : List ℕ}
+      → Story before unread (stores s path letter file left) → Writes file left before after → Working after
+  storing_works story it = go it.call.result refl
+    where
+      go : (answer : ℤ) → it.call.result ≡ answer → Working after
+      go (pos n) is = (_, _, stores_more _ _ _ _ _ _ _ _ _ story it is)
+      go (negsuc n) is = (_, _, cannot_store _ _ _ _ _ _ _ _ _ story it is)
+
+  pub flushing_works : {path : List ℕ} {letter file : ℕ}
+      → Story before unread (stores s path letter file []) → Appends (flush file) before after → Working after
+  flushing_works story it = go it.call.result refl
+    where
+      go : (answer : ℤ) → it.call.result ≡ answer → Working after
+      go (pos n) is = (_, _, has_stored _ _ _ _ _ _ _ _ story it is)
+      go (negsuc n) is = (_, _, cannot_flush _ _ _ _ _ _ _ _ story it is)
+
+  pub finishing_works : {path : List ℕ} {letter file : ℕ}
+      → Story before unread (stored s path letter file) → Appends (close_it file) before after → Working after
+  finishing_works story it = go it.call.result refl
+    where
+      go : (answer : ℤ) → it.call.result ≡ answer → Working after
+      go (pos n) is = (_, _, is_ready _ _ _ _ _ _ _ _ story it is)
+      go (negsuc n) is = (_, _, cannot_close _ _ _ _ _ _ _ _ story it is)
+
+  pub replacing_works : {path : List ℕ} {letter : ℕ}
+      → Story before unread (ready s path letter)
+      → Appends (rename_to (temporary path letter) path) before after
+      → Working after
+  replacing_works story it = go it.call.result refl
+    where
+      go : (answer : ℤ) → it.call.result ≡ answer → Working after
+      go (pos n) is = (_, _, replaces _ _ _ _ _ _ _ story it is)
+      go (negsuc n) is = (_, _, cannot_replace _ _ _ _ _ _ _ story it is)
+
+  pub opening_folder_works : {path : List ℕ}
+      → Story before unread (replaced s path) → Appends (open_folder path) before after → Working after
+  opening_folder_works story it = go it.call.result refl
+    where
+      go : (answer : ℤ) → it.call.result ≡ answer → Working after
+      go (pos n) is = (_, _, opens_folder _ _ _ _ _ _ story it is)
+      go (negsuc n) is = (_, _, cannot_open_folder _ _ _ _ _ _ story it is)
+
+  pub settling_works : {file : ℕ}
+      → Story before unread (settles s file) → Appends (flush file) before after → Working after
+  settling_works story it = go it.call.result refl
+    where
+      go : (answer : ℤ) → it.call.result ≡ answer → Working after
+      go (pos n) is = (_, _, has_settled _ _ _ _ _ _ story it is)
+      go (negsuc n) is = (_, _, cannot_settle _ _ _ _ _ _ story it is)
+
+  pub giving_up_works : {path : List ℕ} {letter file : ℕ} {reply : List ℕ}
+      → Story before unread (abandons s path letter file reply) → Appends (close_it file) before after
+      → Working after
+  giving_up_works story it = (_, _, gives_up _ _ _ _ _ _ _ _ story it)
+
+  pub removing_works : {path : List ℕ} {letter : ℕ} {reply : List ℕ}
+      → Story before unread (discards s path letter reply) → Appends (remove (temporary path letter)) before after
+      → Working after
+  removing_works story it = (_, _, removes _ _ _ _ _ _ _ story it)
+
+  pub closing_works : {file : ℕ} {reply : List ℕ}
+      → Story before unread (leaves s file reply) → Appends (close_it file) before after
+      → Working after
+  closing_works story it = (_, _, closes _ _ _ _ _ _ story it)
+
+  pub loaded_closes : {file : ℕ} (result : Result (List ℕ) ℕ) → LoadedOr before unread s file result
+      → Appends (close_it file) before after → Working after
+  loaded_closes (Ok content) story it = (_, _, closes _ _ _ _ _ _ story it)
+  loaded_closes (Err error) story it = (_, _, closes _ _ _ _ _ _ story it)
+
+  pub printing_works : {left : List ℕ}
+      → Story before unread (answers s left) → Writes 1 left before after → Working after
+  printing_works {left} story it = go it.call.result refl
+    where
+      go : (answer : ℤ) → it.call.result ≡ answer → Working after
+      go (pos n) is = (_, _, prints _ _ _ _ _ _ story it is)
+      go (negsuc n) is = (_, _, cannot_print _ _ _ _ _ _ story it is)
+
+  mod _ {path : List ℕ} (asked : Asked before unread s (opens_file path))
+      (it : Appends (open_to_read path) before after) where
+    pub opens_it : (file : ℕ) → it.call.result ≡ pos file → 3 ≤ file → Story after unread (loads s file [])
+    opens_it file is fits = opens _ _ asked.line _ _ _ file asked.story asked.is_whole asked.its_response it is fits
+
+    pub opens_stream : (file : ℕ) → it.call.result ≡ pos file → file < 3
+        → Story after unread (leaves s file stream_is_closed)
+    opens_stream file is small =
+        opens_a_stream _ _ asked.line _ _ _ file asked.story asked.is_whole asked.its_response it is small
+
+    pub opens_not : (error : ℕ) → it.call.result ≡ negsuc error
+        → Story after unread (answers s (refused (suc error) ++ [ 10 ]))
+    opens_not error is = cannot_open _ _ asked.line _ _ _ error asked.story asked.is_whole asked.its_response it is
+
+    pub opening_works : Working after
+    opening_works = go it.call.result refl
+      where
+        sized : (file : ℕ) → it.call.result ≡ pos file → (b : Bool) → ltb file 3 ≡ b → Working after
+        sized file is true small = (_, _, opens_stream file is (grind only small))
+        sized file is false large = (_, _, opens_it file is (grind only large))
+
+        go : (answer : ℤ) → it.call.result ≡ answer → Working after
+        go (pos file) is = sized file is (ltb file 3) refl
+        go (negsuc error) is = (_, _, opens_not error is)
+
+-- ---- What an answer's sign says
+
+pub below : (answer : ℤ) → answer <ℤ pos 0 → (n : ℕ) × (answer ≡ negsuc n) × (magnitude answer ≡ suc n)
+below (pos n) is = absurd (omega only is.by_parts)
+below (negsuc n) _ = (n, refl, refl)
+
+pub above : (answer : ℤ) → pos 0 ≤ℤ answer → answer ≡ pos (positive_part answer)
+above (pos n) _ = refl
+above (negsuc n) is = absurd (omega only is.by_parts)
+
+-- ---- A path, as Linux takes it
+
+both : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+both true b is = (refl, is)
+both false b is = absurd (cc only is)
+
+ends_at_zero : (path : List ℕ) → all (ltb 0) path ≡ true → ends_at_first_zero (path ++ [ 0 ]) ≡ true
+ends_at_zero [] _ = refl
+ends_at_zero (zero ∷ rest) is = absurd (cc only is)
+ends_at_zero (suc n ∷ rest) is = ends_at_zero rest (both (ltb 0 (suc n)) (all (ltb 0) rest) is).1
+
+pub path_is_string : (path : List ℕ) → is_path path ≡ true → is_string (path ++ [ 0 ]) ≡ true
+path_is_string path is =
+    let parts = both (all (ltb 0) path) (ltb (length path) 4096) is in
+    let fits : leb (length (path ++ [ 0 ])) 4096 ≡ true =
+      ap (λ n. leb n 4096) (length-append path [ 0 ]) ∙ grind only parts.1 in
+    (λ i. ends_at_zero path parts.0 i && leb (length (path ++ [ 0 ])) 4096) ∙ fits
+
+can_be_both : (a b : Bool) → a ≡ true → b ≡ true → a && b ≡ true
+can_be_both a b is too = rw (is, too) refl
+
+all_of : (a b : List ℕ) → all (ltb 0) a ≡ true → all (ltb 0) b ≡ true → all (ltb 0) (a ++ b) ≡ true
+all_of [] b _ is = is
+all_of (byte ∷ a) b are is =
+    let parts = both (ltb 0 byte) (all (ltb 0) a) are in
+    can_be_both (ltb 0 byte) (all (ltb 0) (a ++ b)) parts.0 (all_of a b parts.1 is)
+
+folder_is_fine : (path : List ℕ) → all (ltb 0) path ≡ true → all (ltb 0) (folder path) ≡ true
+folder_is_fine [] _ = refl
+folder_is_fine (byte ∷ rest) are =
+    let parts = both (ltb 0 byte) (all (ltb 0) rest) are in
+    go (any (eqb 47) (byte ∷ rest))
+      (can_be_both (ltb 0 byte) (all (ltb 0) (folder rest)) parts.0 (folder_is_fine rest parts.1))
+  where
+    go : (b : Bool) → all (ltb 0) (byte ∷ folder rest) ≡ true
+        → all (ltb 0) (cond b (byte ∷ folder rest) []) ≡ true
+    go true is = is
+    go false _ = refl
+
+in_folder : (path name : List ℕ) → can_save path ≡ true → all (ltb 0) name ≡ true → length name ≤ 13
+    → is_string ((folder path ++ name) ++ [ 0 ]) ≡ true
+in_folder path name can are short =
+    let parts = both (is_path path) (ltb (length (folder path)) 4000) can in
+    let bytes_are = both (all (ltb 0) path) (ltb (length path) 4096) parts.0 in
+    let size : length (folder path ++ name) ≡ length (folder path) + length name = length-append (folder path) name in
+    let small : length (folder path) < 4000 = grind only parts.1 in
+    let fits : length (folder path ++ name) < 4096 = omega only (size, small, short) in
+    path_is_string (folder path ++ name)
+      (can_be_both (all (ltb 0) (folder path ++ name)) (ltb (length (folder path ++ name)) 4096)
+        (all_of (folder path) name (folder_is_fine path bytes_are.0) are) (grind only fits))
+
+pub saved_is_path : (path : List ℕ) → can_save path ≡ true → is_path path ≡ true
+saved_is_path path can = (both (is_path path) (ltb (length (folder path)) 4000) can).0
+
+pub temporary_is_string : (path : List ℕ) (letter : ℕ) → can_save path ≡ true → 0 < letter
+    → is_string (temporary path letter ++ [ 0 ]) ≡ true
+temporary_is_string path letter can is =
+    let fine : ltb 0 letter ≡ true = grind only is in
+    in_folder path _ can (ap (λ b. b && true) fine) omega
+
+pub folder_is_string : (path : List ℕ) → can_save path ≡ true
+    → is_string ((folder path ++ [ 46 ]) ++ [ 0 ]) ≡ true
+folder_is_string path can = in_folder path [ 46 ] can refl omega
+
+-- The same call, with its request spelled in another way.
+abbrev pub respelled : {before after : List Exchange} {a b : SystemRequest} → a ≡ b
+    → (it : Appends a before after)
+    → (other : Appends b before after) × (other.call ≡ it.call)
+respelled same it =
+    (record {
+      call = it.call;
+      is_call = subst (λ asked. IsCall asked it.call) same it.is_call;
+      is_next = it.is_next;
+    }, refl)
+
+-- ---- What a response means, once it is known
+
+mod _ (s : State) (new : Editor) where
+  pub means_reply : (response : Response) (text : List ℕ)
+      → Responds response s new (Reply text)
+      → (after : State) × (response ≡ replies after text) × Holds new after
+  means_reply (replies after reply) text (same, holds) = (after, ap (replies after) (sym same), holds)
+  means_reply (opens_file _) _ none = absurd none
+  means_reply (saves_file _) _ none = absurd none
+
+  pub means_load : (response : Response) (path : List ℕ)
+      → Responds response s new (Load path)
+      → (response ≡ opens_file path) × Holds new s
+  means_load (opens_file _) path (same, holds) = (ap opens_file (sym same), holds)
+  means_load (replies _ _) _ none = absurd none
+  means_load (saves_file _) _ none = absurd none
+
+  pub means_store : (response : Response) (path : List ℕ)
+      → Responds response s new (Store path)
+      → (response ≡ saves_file path) × Holds new s
+  means_store (saves_file _) path (same, holds) = (ap saves_file (sym same), holds)
+  means_store (replies _ _) _ none = absurd none
+  means_store (opens_file _) _ none = absurd none

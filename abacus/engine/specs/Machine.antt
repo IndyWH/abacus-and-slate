@@ -1,0 +1,191 @@
+-- Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+-- What the engine's functions return, as functions of their arguments. The theorem doesn't mention these.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌
+from Rattle.engine.specs.Meaning use checked, combine, negate
+from Rattle.engine.types use
+    After, Answer, Add, Close, Digits, Divide, Empty, Left, Minus, Multiply, Negated, Nothing, Number, Open,
+    Operand, Plus, R, Re, Rem, Remainder, Slash, Star, Subtract, TooLarge, evaluate-Level as Level,
+    evaluate-Op as Op, evaluate-Outcome as Outcome, evaluate-Place as Place, evaluate-State as State,
+    evaluate-Waiting as Waiting, tokens-Partial as Partial, tokens-Token as Token
+from RattleGenerated.Prelude use None, Option, Some
+from RattleIntegers.Integer use neg_ℤ, pos, ℤ
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+
+-- ---- Tokens
+
+abbrev pub is_digit : ℕ → Bool
+is_digit byte = leb 48 byte && leb byte 57
+
+abbrev pub capped : ℕ → ℕ
+capped n = cond (ltb n 9223372036854775809) n 9223372036854775809
+
+abbrev pub with_digit : ℕ → ℕ → ℕ
+with_digit number byte = capped (number * 10 + (byte - 48))
+
+abbrev pub symbol : ℕ → Option Token
+symbol byte =
+    cond (eqb byte 43) (Some Plus)
+      (cond (eqb byte 45) (Some Minus)
+        (cond (eqb byte 42) (Some Star)
+          (cond (eqb byte 47) (Some Slash)
+            (cond (eqb byte 40) (Some Open) (cond (eqb byte 41) (Some Close) None)))))
+
+-- The tokens that a byte completes, and what is left of one.
+abbrev pub Step : Type 0
+Step = Option (List Token × Partial)
+
+abbrev pub begin_symbol : Option Token → Step
+begin_symbol (Some token) = Some ([ token ], Nothing)
+begin_symbol None = None
+
+abbrev pub begin : ℕ → Step
+begin byte =
+    cond (is_digit byte) (Some ([], Digits (with_digit 0 byte)))
+      (cond (eqb byte 32) (Some ([], Nothing))
+        (cond (eqb byte 114) (Some ([], R)) (begin_symbol (symbol byte))))
+
+abbrev pub after_token : Token → Step → Step
+after_token token (Some (tokens, partial)) = Some (token ∷ tokens, partial)
+after_token token None = None
+
+abbrev pub next : Partial → ℕ → Step
+next Nothing byte = begin byte
+next (Digits n) byte =
+    cond (is_digit byte) (Some ([], Digits (with_digit n byte))) (after_token (Number n) (begin byte))
+next R byte = cond (eqb byte 101) (Some ([], Re)) None
+next Re byte = cond (eqb byte 109) (Some ([ Rem ], Nothing)) None
+
+abbrev pub Does : Step → (old new : List Token) → Option Partial → Type 0
+Does (Some (tokens, partial)) old new result = (new ≡ old ++ tokens) × (result ≡ Some partial)
+Does None old new result = result ≡ None
+
+abbrev pub prepend : List Token → Option (List Token) → Option (List Token)
+prepend tokens (Some rest) = Some (tokens ++ rest)
+prepend tokens None = None
+
+abbrev pub ends : Partial → Option (List Token)
+ends Nothing = Some []
+ends (Digits n) = Some [ Number n ]
+ends R = None
+ends Re = None
+
+abbrev pub split : Partial → List ℕ → Option (List Token)
+split partial [] = ends partial
+split partial (byte ∷ rest) =
+    elim (next partial byte) [
+      | Some (tokens, after) ↦ prepend tokens (split after rest)
+      | None ↦ None
+    ]
+
+-- ---- Values
+
+abbrev pub literal : (negative : Bool) → ℕ → Outcome
+literal true n = checked (neg_ℤ (pos n))
+literal false n = checked (pos n)
+
+abbrev pub from_option : Option ℤ → Outcome
+from_option (Some n) = Answer n
+from_option None = TooLarge
+
+abbrev pub finish : Waiting → Outcome → Outcome
+finish Empty right = right
+finish (Left left op) right = combine op left right
+
+abbrev pub close : Level → Outcome → Outcome
+close level last =
+    let value = finish level.sum (finish level.product last) in cond level.negative (negate value) value
+
+-- ---- One token
+
+abbrev pub fresh : Bool → Level
+fresh negative = record { sum = Empty; product = Empty; negative = negative }
+
+abbrev pub sum_operator : Level → Outcome → Op → Level
+sum_operator level value op = record {
+  sum = Left (finish level.sum (finish level.product value)) op;
+  product = Empty;
+  negative = level.negative;
+}
+
+abbrev pub product_operator : Level → Outcome → Op → Level
+product_operator level value op = record {
+  sum = level.sum;
+  product = Left (finish level.product value) op;
+  negative = level.negative;
+}
+
+abbrev pub at : List Level → Level → Place → State
+at outer here place = record { outer = outer; here = here; place = place }
+
+abbrev pub operand : List Level → Level → (negative : Bool) → Token → Option State
+operand outer here negative (Number n) = Some (at outer here (After (literal negative n)))
+operand outer here negative Open = Some (at (outer ++ [ here ]) (fresh negative) Operand)
+operand outer here true Minus = None
+operand outer here false Minus = Some (at outer here Negated)
+operand outer here negative Plus = None
+operand outer here negative Star = None
+operand outer here negative Slash = None
+operand outer here negative Rem = None
+operand outer here negative Close = None
+
+-- The last level, and those before it.
+abbrev pub last_of : List Level → Option (List Level × Level)
+last_of [] = None
+last_of (first ∷ rest) =
+    elim (last_of rest) [
+      | Some (before, last) ↦ Some (first ∷ before, last)
+      | None ↦ Some ([], first)
+    ]
+
+abbrev pub leave : Outcome → Option (List Level × Level) → Option State
+leave value (Some (outer, around)) = Some (at outer around (After value))
+leave value None = None
+
+abbrev pub operator : List Level → Level → Outcome → Token → Option State
+operator outer here value (Number _) = None
+operator outer here value Open = None
+operator outer here value Plus = Some (at outer (sum_operator here value Add) Operand)
+operator outer here value Minus = Some (at outer (sum_operator here value Subtract) Operand)
+operator outer here value Star = Some (at outer (product_operator here value Multiply) Operand)
+operator outer here value Slash = Some (at outer (product_operator here value Divide) Operand)
+operator outer here value Rem = Some (at outer (product_operator here value Remainder) Operand)
+operator outer here value Close = leave (close here value) (last_of outer)
+
+abbrev pub step_at : List Level → Level → Place → Token → Option State
+step_at outer here Operand token = operand outer here false token
+step_at outer here Negated token = operand outer here true token
+step_at outer here (After value) token = operator outer here value token
+
+abbrev pub step : State → Token → Option State
+step state token = step_at state.outer state.here state.place token
+
+-- ---- All tokens
+
+abbrev pub end_at : List Level → Level → Place → Option Outcome
+end_at [] here (After value) = Some (close here value)
+end_at [] here Operand = None
+end_at [] here Negated = None
+end_at (_ ∷ _) here place = None
+
+abbrev pub run : State → List Token → Option Outcome
+run state [] = end_at state.outer state.here state.place
+run state (token ∷ rest) =
+    elim (step state token) [
+      | Some after ↦ run after rest
+      | None ↦ None
+    ]
+
+abbrev pub start : State
+start = at [] (fresh false) Operand
+
+abbrev pub outcome_of : Option (List Token) → Option Outcome
+outcome_of (Some tokens) = run start tokens
+outcome_of None = None
+
+abbrev pub outcome : List ℕ → Option Outcome
+outcome line = outcome_of (split Nothing line)

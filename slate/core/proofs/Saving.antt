@@ -1,0 +1,783 @@
+-- Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+-- The steps of a save, each with its system calls, tell the story on.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Saving ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from Prim.Native.String use String
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_clones
+from Rattle.editor_core.crate.proofs.Telling use
+    above, below, finishing_works, flushing_works, folder_is_string, giving_up_works, looking_works, making_works,
+    opening_folder_works, path_is_string, removing_works, replacing_works, respelled, saved_is_path, setting_works,
+    settling_works, temporary_is_string, closing_works
+use Rattle.editor_core.crate.needs as needs
+from Rattle.editor_core.specs.Commands use is_path, refused, saves_file
+from Rattle.editor_core.specs.Document use State
+from Rattle.editor_core.specs.Inside use
+    Asked, IsError, IsGood, LookedOr, MadeOr, StepOr, HasLetter
+from Rattle.editor_core.specs.Markdown use write
+from Rattle.editor_core.specs.Saving use
+    facts_of, folder, not_replaceable, rights_of, temporary, unsure
+from Rattle.editor_core.specs.Story use
+    Phase, Story, abandons, answers, begins_to_store, cannot_close, cannot_flush, cannot_look, cannot_make,
+    cannot_open_folder, cannot_replace, cannot_set, cannot_settle, closes, discards, finds_none, finds_old,
+    first_letter, gives_up, has_set, has_settled, has_stored, is_ready, is_taken, leaves, looks, makes,
+    makes_a_stream, may_not_replace, opens_folder, ready, removes, replaced, replaces, saves, sets, settles, stored, stores,
+    stream_is_closed, tries
+from Rattle.std.specs.System.Io use Exchange
+from Rattle.std.specs.System.Linux use AreFilled, Appends, is_string, request
+from RattleDenotation.Platform use SystemRequest
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleStatements.Proofs.OwnCalls use own_steps
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, get_or, length, length-replicate, replicate, take, take-append-drop
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- What a step gave back, once it is known which.
+step_is : {A : Type 0} {calls : List Exchange} {unread : List ℕ} {s : State} {path : List ℕ} {letter file : ℕ}
+    {next : Phase} (result other : Result A ℕ)
+    → result ≡ other
+    → StepOr calls unread s path letter file next result
+    → StepOr calls unread s path letter file next other
+step_is {calls = calls} {unread} {s} {path} {letter} {file} {next} result other is =
+    subst (StepOr calls unread s path letter file next) is
+
+-- What comes of a call that `checked` looked at.
+checked_step : {A : Type 0} {calls : List Exchange} {unread : List ℕ} {s : State} {path : List ℕ} {letter file : ℕ}
+    {next : Phase} {answer : ℤ} (result : Result A ℕ)
+    → ((it : A) → result ≡ Ok it → IsGood answer)
+    → ((error : ℕ) → result ≡ Err error → IsError answer error)
+    → ((n : ℕ) → answer ≡ pos n → Story calls unread next)
+    → ((n : ℕ) → answer ≡ negsuc n → Story calls unread (abandons s path letter file (refused (suc n))))
+    → StepOr calls unread s path letter file next result
+checked_step (Ok it) good _ goes _ = let (n, is) = good it refl in goes n is
+checked_step {calls = calls} {unread} {s} {path} {letter} {file} (Err error) _ bad _ stops =
+    let (n, is, is_number) = bad error refl in
+    subst (λ e. Story calls unread (abandons s path letter file (refused e))) (sym is_number) (stops n is)
+
+-- ---- Looking at the old file
+
+-- Where the buffer was all zeros, it now has what Linux gave, and zeros after that.
+abbrev zeros : List ℕ
+zeros = replicate 144 0
+
+still_zero : (count n : ℕ) → ◌≡◌ {A = ℕ} (get_or (replicate count 0) n 0) 0
+unfolding native.List.replicate
+still_zero zero n = refl
+still_zero (suc count) zero = refl
+still_zero (suc count) (suc n) = still_zero count n
+
+zero_after : (dropped count n : ℕ) → ◌≡◌ {A = ℕ} (get_or (drop dropped (replicate count 0)) n 0) 0
+unfolding native.List.replicate
+zero_after zero count n = still_zero count n
+zero_after (suc dropped) zero n = refl
+zero_after (suc dropped) (suc count) n = zero_after dropped count n
+
+same_fact : (got rest : List ℕ) (n : ℕ) → ((m : ℕ) → get_or rest m 0 ≡ 0) → get_or (got ++ rest) n 0 ≡ get_or got n 0
+same_fact [] rest n none = none n
+same_fact (x ∷ got) rest zero _ = refl
+same_fact (x ∷ got) rest (suc n) none = same_fact got rest n none
+
+filled : (new got : List ℕ)
+    → take (length got) new ≡ got
+    → drop (length got) new ≡ drop (length got) zeros
+    → (n : ℕ) → get_or new n 0 ≡ get_or got n 0
+filled new got start rest n =
+    ap (λ them. get_or them n 0) (sym (take-append-drop (length got) new) ∙ (λ i. start i ++ rest i))
+    ∙ same_fact got _ n (zero_after (length got) 144)
+
+same_rights : (new got : List ℕ)
+    → take (length got) new ≡ got
+    → drop (length got) new ≡ drop (length got) zeros
+    → rights_of new ≡ rights_of got
+same_rights new got start rest =
+    let low = filled new got start rest 24 in
+    let high = filled new got start rest 25 in
+    λ i. cond (eqb (high i / 16) 8 && leb 128 (low i)) (Some (low i + high i % 2 * 256)) None
+
+fact_is : (facts : List ℕ) (n value : ℕ) → get_elem? facts n ≡ Some value → get_or facts n 0 ≡ value
+fact_is [] n value is = absurd (cc only is)
+fact_is (x ∷ facts) zero value is = cc only is
+fact_is (x ∷ facts) (suc n) value is = fact_is facts n value is
+
+rights_are : (facts : List ℕ) (low high : ℕ)
+    → get_or facts 24 0 ≡ low
+    → get_or facts 25 0 ≡ high
+    → rights_of facts ≡ cond (eqb (high / 16) 8 && leb 128 low) (Some (low + high % 2 * 256)) None
+rights_are facts low high is_low is_high =
+    λ i. cond (eqb (is_high i / 16) 8 && leb 128 (is_low i)) (Some (is_low i + is_high i % 2 * 256)) None
+
+pub saving-rights_of-returns {𝓁} : needs.saving-rights_of-returns-goal {𝓁}
+saving-rights_of-returns known =
+    let low = known.element-facts.value in
+    let high = known.element-facts-2.value in
+    let spec = rights_are known.args.facts.now low high (fact_is known.args.facts.now 24 low known.element-facts.is)
+      (fact_is known.args.facts.now 25 high known.element-facts-2.is) in
+    let rights : Option ℕ = Some (low + high % 2 * 256) in
+    elim known.after-if-high-eq8.branch [
+      | inl way ↦
+          let tests : eqb (high / 16) 8 && leb 128 low ≡ true =
+            grind_qf only (way.if-high-eq8.is, way.if-low-ge128.is) in
+          way.value-is ∙ sym (spec ∙ ap (λ b. cond b rights None) tests)
+      | inr way ↦
+          let tests : eqb (high / 16) 8 && leb 128 low ≡ false =
+            elim way.not-then-high-eq8.branch [
+              | inl it ↦ grind_qf only (it.if-high-eq8.is)
+              | inr it ↦ grind_qf only (it.if-high-eq8.is, it.if-low-ge128.is)
+            ] in
+          way.value-is ∙ sym (spec ∙ ap (λ b. cond b rights None) tests)
+    ]
+
+abbrev looking : List (List ℕ) → SystemRequest
+looking = request "stat" []
+
+pub look-stat-answer-requires {𝓁} : needs.look-stat-answer-requires-goal {𝓁}
+look-stat-answer-requires known =
+    let name = known.deref.ensures.value ∙ known.string.ensures.value in
+    record {
+      plain = record {
+        string_1 = ap is_string name ∙ path_is_string known.args.path.now (saved_is_path known.args.path.now known.requires.plain.path);
+        buffer_2 = length-replicate 144 0;
+      };
+      io = tt;
+    }
+
+pub look-stat-answer-always {𝓁} : needs.look-stat-answer-always-goal {𝓁}
+look-stat-answer-always known =
+    let name = known.deref.ensures.value ∙ known.string.ensures.value in
+    let (_, _, story) = known.requires.io in
+    own_steps λ _ it. looking_works story (respelled (ap (λ them. looking [ them ]) name) it).0
+
+pub look-returns-then-answer-eq {𝓁} : needs.look-returns-then-answer-eq-goal {𝓁}
+look-returns-then-answer-eq known =
+    let name = known.deref.ensures.value ∙ known.string.ensures.value in
+    let (it, gave) = known.stat-answer.ensures.io in
+    record {
+      plain = tt;
+      io = λ unread s story.
+          finds_none _ _ _ _ _ story (respelled (ap (λ them. looking [ them ]) name) it).0
+            (sym gave.0 ∙ known.if-answer-eq.is);
+    }
+
+pub look-returns-in-Err {𝓁} : needs.look-returns-in-Err-goal {𝓁}
+look-returns-in-Err known =
+    let name = known.deref.ensures.value ∙ known.string.ensures.value in
+    let (it, gave) = known.stat-answer.ensures.io in
+    let (n, is, is_number) = known.checked.ensures.bad _ known.in-Err.is in
+    record {
+      plain = tt;
+      io = λ unread s story.
+          subst (λ reply. Story known.stat-answer.io unread (answers s (reply ++ [ 10 ])))
+            (ap refused (sym is_number) ∙ sym known.refused.ensures.value)
+            (cannot_look _ _ _ _ _ _ story (respelled (ap (λ them. looking [ them ]) name) it).0 (sym gave.0 ∙ is));
+    }
+
+pub look-returns {𝓁} : needs.look-returns-goal {𝓁}
+look-returns known =
+    let name = known.deref.ensures.value ∙ known.string.ensures.value in
+    let (it, gave) = known.stat-answer.ensures.io in
+    let call = (respelled (ap (λ them. looking [ them ]) name) it).0 in
+    let (n, is) = known.checked.ensures.good _ known.in-Ok.is in
+    let rights = known.rights_of.ensures.value ∙ same_rights _ _ gave.1.0.1 gave.1.1.0 in
+    record {
+      plain = tt;
+      io = λ unread s story.
+          elim known.match-rights_of.branch [
+            | inl way ↦
+                subst (LookedOr known.stat-answer.io unread s known.args.path.now) (sym way.value-is)
+                  (finds_old _ _ _ _ _ _ _ story call (sym gave.0 ∙ is) (sym rights ∙ way.in-Some.is))
+            | inr way ↦
+                subst (LookedOr known.stat-answer.io unread s known.args.path.now) (sym way.value-is)
+                  (subst (λ reply. Story known.stat-answer.io unread (answers s (reply ++ [ 10 ])))
+                    (sym (equal_clones not_replaceable _ way.from.ensures.value))
+                    (may_not_replace _ _ _ _ _ _ story call (sym gave.0 ∙ is) (sym rights ∙ way.in-None.is)))
+          ];
+    }
+
+-- ---- Making the temporary file
+
+abbrev making : List (List ℕ) → SystemRequest
+making = request "openat" [ 0xffffff9c, 0x801c1, 0x1b6 ]
+
+pub make-openat-answer-requires {𝓁} : needs.make-openat-answer-requires-goal {𝓁}
+make-openat-answer-requires known =
+    let name = known.deref.ensures.value ∙ known.temporary.ensures.value in
+    record {
+      plain = record {
+        string_2 =
+            ap is_string name
+            ∙ temporary_is_string known.args.path.now known.loop-answer.letter known.requires.plain.path
+              known.loop-answer.invariant.0;
+        may_pass = refl;
+      };
+      io = tt;
+    }
+
+pub make-openat-answer-always {𝓁} : needs.make-openat-answer-always-goal {𝓁}
+make-openat-answer-always known =
+    let name = known.deref.ensures.value ∙ known.temporary.ensures.value in
+    let (unread, s, rights, story) = known.requires.io in
+    own_steps λ _ it.
+      making_works (known.loop-answer.invariant.1 unread s rights story)
+        (respelled (ap (λ them. making [ them ]) name) it).0
+
+pub make-returns-then-answer-lt0 {𝓁} : needs.make-returns-then-answer-lt0-goal {𝓁}
+make-returns-then-answer-lt0 known =
+    let name = known.deref.ensures.value ∙ known.temporary.ensures.value in
+    let (it, gave) = known.openat-answer.ensures.io in
+    let (n, is, is_number) = below known.openat-answer.result known.if-answer-lt0.is in
+    record {
+      plain = record { letter = tt };
+      io = λ unread s rights story.
+          subst (λ reply. Story known.openat-answer.io unread (answers s (reply ++ [ 10 ])))
+            (ap refused (sym (known.unsigned_abs.ensures.value ∙ is_number)) ∙ sym known.refused.ensures.value)
+            (cannot_make _ _ _ _ _ _ _ _ (known.loop-answer.invariant.1 unread s rights story)
+              (respelled (ap (λ them. making [ them ]) name) it).0 (sym gave.0 ∙ is));
+    }
+
+pub make-returns-then-file-ge3 {𝓁} : needs.make-returns-then-file-ge3-goal {𝓁}
+make-returns-then-file-ge3 known =
+    let name = known.deref.ensures.value ∙ known.temporary.ensures.value in
+    let (it, gave) = known.openat-answer.ensures.io in
+    let is = sym gave.0 ∙ above known.openat-answer.result known.if-answer-lt0.is ∙ ap pos (sym known.file.is) in
+    record {
+      plain = record { letter = known.loop-answer.invariant.0 };
+      io = λ unread s rights story.
+          makes _ _ _ _ _ _ _ _ (known.loop-answer.invariant.1 unread s rights story)
+            (respelled (ap (λ them. making [ them ]) name) it).0 is known.if-file-ge3.is;
+    }
+
+pub make-close-always {𝓁} : needs.make-close-always-goal {𝓁}
+make-close-always known =
+    let name = known.deref.ensures.value ∙ known.temporary.ensures.value in
+    let (unread, s, rights, story) = known.requires.io in
+    let (it, gave) = known.openat-answer.ensures.io in
+    let is = sym gave.0 ∙ above known.openat-answer.result known.if-answer-lt0.is ∙ ap pos (sym known.file.is) in
+    own_steps λ _.
+      giving_up_works (makes_a_stream _ _ _ _ _ _ _ _ (known.loop-answer.invariant.1 unread s rights story)
+        (respelled (ap (λ them. making [ them ]) name) it).0 is known.if-file-ge3.is)
+
+pub make-discard-requires {𝓁} : needs.make-discard-requires-goal {𝓁}
+make-discard-requires known =
+    let name = known.deref.ensures.value ∙ known.temporary.ensures.value in
+    let (unread, s, rights, story) = known.requires.io in
+    let (it, gave) = known.openat-answer.ensures.io in
+    let is = sym gave.0 ∙ above known.openat-answer.result known.if-answer-lt0.is ∙ ap pos (sym known.file.is) in
+    let told = makes_a_stream _ _ _ _ _ _ _ _ (known.loop-answer.invariant.1 unread s rights story)
+      (respelled (ap (λ them. making [ them ]) name) it).0 is known.if-file-ge3.is in
+    record {
+      plain = record { path = known.requires.plain.path; letter = known.loop-answer.invariant.0 };
+      io = (unread, s,
+          subst (λ reply. Story known.close.io unread (discards s known.args.path.now known.loop-answer.letter reply))
+            (sym (equal_clones stream_is_closed _ known.from.ensures.value))
+            (gives_up _ _ _ _ _ _ _ _ told known.close.ensures.io.0));
+    }
+
+pub make-returns-else-answer-lt0 {𝓁} : needs.make-returns-else-answer-lt0-goal {𝓁}
+make-returns-else-answer-lt0 known =
+    let name = known.deref.ensures.value ∙ known.temporary.ensures.value in
+    let (it, gave) = known.openat-answer.ensures.io in
+    let is = sym gave.0 ∙ above known.openat-answer.result known.if-answer-lt0.is ∙ ap pos (sym known.file.is) in
+    record {
+      plain = record { letter = tt };
+      io = λ unread s rights story.
+          let told = makes_a_stream _ _ _ _ _ _ _ _ (known.loop-answer.invariant.1 unread s rights story)
+            (respelled (ap (λ them. making [ them ]) name) it).0 is known.if-file-ge3.is in
+          subst (λ reply. Story known.discard.io unread (answers s (reply ++ [ 10 ]))) (sym known.discard.ensures.plain.same)
+            (known.discard.ensures.io unread s
+              (subst (λ reply. Story known.close.io unread (discards s known.args.path.now known.loop-answer.letter reply))
+                (sym (equal_clones stream_is_closed _ known.from.ensures.value))
+                (gives_up _ _ _ _ _ _ _ _ told known.close.ensures.io.0)));
+    }
+
+pub make-loop-answer-preserved {𝓁} : needs.make-loop-answer-preserved-goal {𝓁}
+make-loop-answer-preserved known =
+    let name = known.deref.ensures.value ∙ known.temporary.ensures.value in
+    let (it, gave) = known.openat-answer.ensures.io in
+    let next = known.letter.is in
+    (omega only next,
+      λ unread s rights story.
+        subst (λ letter. Story known.openat-answer.io unread (tries s known.args.path.now rights letter)) (sym next)
+          (is_taken _ _ _ _ _ _ _ (known.loop-answer.invariant.1 unread s rights story)
+            (respelled (ap (λ them. making [ them ]) name) it).0 (sym gave.0 ∙ known.if-answer-eq.is)))
+
+-- ---- Filling it
+
+pub set_rights-fchmod-always {𝓁} : needs.set_rights-fchmod-always-goal {𝓁}
+set_rights-fchmod-always known =
+    let (unread, s, path, letter, story) = known.requires.io in
+    let told = subst (λ rights. Story known.io.old unread (begins_to_store s path rights letter known.args.file))
+      known.in-Some.is story in
+    own_steps λ _. setting_works told
+
+pub set_rights-returns {𝓁} : needs.set_rights-returns-goal {𝓁}
+set_rights-returns known =
+    record {
+      plain = tt;
+      io = λ unread s path letter story.
+          let file = known.args.file in
+          let finish : (calls : List Exchange)
+              → known.match-rights.io ≡ calls
+              → StepOr calls unread s path letter file (stores s path letter file (write s.now)) known.match-rights.value
+              → StepOr known.match-rights.io unread s path letter file (stores s path letter file (write s.now))
+                known.match-rights.value =
+            λ calls is.
+              subst (λ them. StepOr them unread s path letter file (stores s path letter file (write s.now))
+                known.match-rights.value) (sym is) in
+          let start = λ (rights : Option ℕ) (is : known.args.rights ≡ rights).
+            subst (λ them. Story known.io.old unread (begins_to_store s path them letter file)) is story in
+          elim known.match-rights.branch [
+            | inl way ↦
+                let (it, gave) = way.fchmod.ensures.io in
+                let told = start _ way.in-Some.is in
+                finish _ way.io-is
+                  (step_is _ _ (sym way.value-is)
+                    (checked_step way.checked.result way.checked.ensures.good way.checked.ensures.bad
+                      (λ n is. has_set _ _ _ _ _ _ _ _ _ told it (sym gave.0 ∙ is))
+                      (λ n is. cannot_set _ _ _ _ _ _ _ _ _ told it (sym gave.0 ∙ is))))
+            | inr way ↦
+                finish _ way.io-is (step_is _ _ (sym way.value-is) (start _ way.in-None.is))
+          ];
+    }
+
+pub flush-fsync-always {𝓁} : needs.flush-fsync-always-goal {𝓁}
+flush-fsync-always known =
+    let (unread, s, path, letter, story) = known.requires.io in
+    own_steps λ _. flushing_works story
+
+pub flush-returns {𝓁} : needs.flush-returns-goal {𝓁}
+flush-returns known =
+    let (it, gave) = known.fsync.ensures.io in
+    record {
+      plain = tt;
+      io = λ unread s path letter story.
+          checked_step known.checked.result known.checked.ensures.good known.checked.ensures.bad
+            (λ n is. has_stored _ _ _ _ _ _ _ _ story it (sym gave.0 ∙ is))
+            (λ n is. cannot_flush _ _ _ _ _ _ _ _ story it (sym gave.0 ∙ is));
+    }
+
+-- ---- Giving up
+
+pub discard-unlink-requires {𝓁} : needs.discard-unlink-requires-goal {𝓁}
+discard-unlink-requires known =
+    let name = known.deref.ensures.value ∙ known.temporary.ensures.value in
+    record {
+      plain = record {
+        string_1 =
+            ap is_string name
+            ∙ temporary_is_string known.args.path.now known.args.letter known.requires.plain.path
+              known.requires.plain.letter;
+      };
+      io = tt;
+    }
+
+abbrev removing : List (List ℕ) → SystemRequest
+removing = request "unlink" []
+
+pub discard-unlink-always {𝓁} : needs.discard-unlink-always-goal {𝓁}
+discard-unlink-always known =
+    let name = known.deref.ensures.value ∙ known.temporary.ensures.value in
+    let (_, _, story) = known.requires.io in
+    own_steps λ _ it. removing_works story (respelled (ap (λ them. removing [ them ]) name) it).0
+
+pub discard-returns {𝓁} : needs.discard-returns-goal {𝓁}
+discard-returns known =
+    let name = known.deref.ensures.value ∙ known.temporary.ensures.value in
+    record {
+      plain = record { same = refl };
+      io = λ unread s story.
+          removes _ _ _ _ _ _ _ story (respelled (ap (λ them. removing [ them ]) name) known.unlink.ensures.io.0).0;
+    }
+
+-- ---- Taking the old file's place
+
+abbrev renaming : (old new : List ℕ) → SystemRequest
+renaming old new = request "rename" [] [ old, new ]
+
+pub replace-rename-requires {𝓁} : needs.replace-rename-requires-goal {𝓁}
+replace-rename-requires known =
+    let old = known.deref.ensures.value ∙ known.temporary.ensures.value in
+    let new = known.deref-2.ensures.value ∙ known.string.ensures.value in
+    record {
+      plain = record {
+        string_1 =
+            ap is_string old
+            ∙ temporary_is_string known.args.path.now known.args.letter known.requires.plain.path
+              known.requires.plain.letter;
+        string_2 = ap is_string new ∙ path_is_string known.args.path.now (saved_is_path known.args.path.now known.requires.plain.path);
+      };
+      io = tt;
+    }
+
+pub replace-rename-always {𝓁} : needs.replace-rename-always-goal {𝓁}
+replace-rename-always known =
+    let old = known.deref.ensures.value ∙ known.temporary.ensures.value in
+    let new = known.deref-2.ensures.value ∙ known.string.ensures.value in
+    let (_, _, story) = known.requires.io in
+    own_steps λ _ it. replacing_works story (respelled (λ i. renaming (old i) (new i)) it).0
+
+pub replace-discard-requires {𝓁} : needs.replace-discard-requires-goal {𝓁}
+replace-discard-requires known =
+    let old = known.deref.ensures.value ∙ known.temporary.ensures.value in
+    let new = known.deref-2.ensures.value ∙ known.string.ensures.value in
+    let (it, gave) = known.rename.ensures.io in
+    let (unread, s, story) = known.requires.io in
+    let (n, is, is_number) = known.checked.ensures.bad _ known.in-Err.is in
+    record {
+      plain = known.requires.plain;
+      io = (unread, s,
+          subst (λ reply. Story known.rename.io unread (discards s known.args.path.now known.args.letter reply))
+            (ap refused (sym is_number) ∙ sym known.refused.ensures.value)
+            (cannot_replace _ _ _ _ _ _ _ story (respelled (λ i. renaming (old i) (new i)) it).0 (sym gave.0 ∙ is)));
+    }
+
+pub replace-returns-in-Err {𝓁} : needs.replace-returns-in-Err-goal {𝓁}
+replace-returns-in-Err known =
+    let old = known.deref.ensures.value ∙ known.temporary.ensures.value in
+    let new = known.deref-2.ensures.value ∙ known.string.ensures.value in
+    let (it, gave) = known.rename.ensures.io in
+    let (n, is, is_number) = known.checked.ensures.bad _ known.in-Err.is in
+    record {
+      plain = tt;
+      io = λ unread s story.
+          subst (λ reply. Story known.discard.io unread (answers s (reply ++ [ 10 ])))
+            (sym known.discard.ensures.plain.same)
+            (known.discard.ensures.io unread s
+              (subst (λ reply. Story known.rename.io unread (discards s known.args.path.now known.args.letter reply))
+                (ap refused (sym is_number) ∙ sym known.refused.ensures.value)
+                (cannot_replace _ _ _ _ _ _ _ story (respelled (λ i. renaming (old i) (new i)) it).0
+                  (sym gave.0 ∙ is))));
+    }
+
+pub replace-settle-requires {𝓁} : needs.replace-settle-requires-goal {𝓁}
+replace-settle-requires known =
+    let old = known.deref.ensures.value ∙ known.temporary.ensures.value in
+    let new = known.deref-2.ensures.value ∙ known.string.ensures.value in
+    let (it, gave) = known.rename.ensures.io in
+    let (unread, s, story) = known.requires.io in
+    let (n, is) = known.checked.ensures.good _ known.in-Ok.is in
+    record {
+      plain = record { path = known.requires.plain.path };
+      io = (unread, s,
+          replaces _ _ _ _ _ _ _ story (respelled (λ i. renaming (old i) (new i)) it).0 (sym gave.0 ∙ is));
+    }
+
+pub replace-returns {𝓁} : needs.replace-returns-goal {𝓁}
+replace-returns known =
+    let old = known.deref.ensures.value ∙ known.temporary.ensures.value in
+    let new = known.deref-2.ensures.value ∙ known.string.ensures.value in
+    let (it, gave) = known.rename.ensures.io in
+    let (n, is) = known.checked.ensures.good _ known.in-Ok.is in
+    record {
+      plain = tt;
+      io = λ unread s story.
+          known.settle.ensures.io unread s
+            (replaces _ _ _ _ _ _ _ story (respelled (λ i. renaming (old i) (new i)) it).0 (sym gave.0 ∙ is));
+    }
+
+-- ---- Flushing the folder
+
+abbrev opening_folder : List (List ℕ) → SystemRequest
+opening_folder = request "openat" [ 0xffffff9c, 0x90100, 0 ]
+
+folder_name : {path first second third slice : List ℕ}
+    → first ≡ folder path → second ≡ first ++ [ 46 ] → third ≡ second ++ [ 0 ] → slice ≡ third
+    → slice ≡ (folder path ++ [ 46 ]) ++ [ 0 ]
+folder_name one two three four = four ∙ three ∙ ap (λ it. it ++ [ 0 ]) (two ∙ ap (λ it. it ++ [ 46 ]) one)
+
+pub settle-openat-answer-requires {𝓁} : needs.settle-openat-answer-requires-goal {𝓁}
+settle-openat-answer-requires known =
+    let name = folder_name {path = known.args.path.now} known.folder-name.ensures.value known.push.ensures.value known.push-2.ensures.value
+      known.deref.ensures.value in
+    record {
+      plain = record {
+        string_2 = ap is_string name ∙ folder_is_string known.args.path.now known.requires.plain.path;
+        may_pass = refl;
+      };
+      io = tt;
+    }
+
+pub settle-openat-answer-always {𝓁} : needs.settle-openat-answer-always-goal {𝓁}
+settle-openat-answer-always known =
+    let name = folder_name {path = known.args.path.now} known.folder-name.ensures.value known.push.ensures.value known.push-2.ensures.value
+      known.deref.ensures.value in
+    let (_, _, story) = known.requires.io in
+    own_steps λ _ it. opening_folder_works story (respelled (ap (λ them. opening_folder [ them ]) name) it).0
+
+pub settle-returns-then-answer-lt0 {𝓁} : needs.settle-returns-then-answer-lt0-goal {𝓁}
+settle-returns-then-answer-lt0 known =
+    let name = folder_name {path = known.args.path.now} known.folder-name.ensures.value known.push.ensures.value known.push-2.ensures.value
+      known.deref.ensures.value in
+    let (it, gave) = known.openat-answer.ensures.io in
+    let (n, is, _) = below known.openat-answer.result known.if-answer-lt0.is in
+    record {
+      plain = tt;
+      io = λ unread s story.
+          subst (λ reply. Story known.openat-answer.io unread (answers s (reply ++ [ 10 ])))
+            (sym (equal_clones unsure _ known.from.ensures.value))
+            (cannot_open_folder _ _ _ _ _ _ story (respelled (ap (λ them. opening_folder [ them ]) name) it).0
+              (sym gave.0 ∙ is));
+    }
+
+pub settle-fsync-always {𝓁} : needs.settle-fsync-always-goal {𝓁}
+settle-fsync-always known =
+    let name = folder_name {path = known.args.path.now} known.folder-name.ensures.value known.push.ensures.value known.push-2.ensures.value
+      known.deref.ensures.value in
+    let (it, gave) = known.openat-answer.ensures.io in
+    let is = sym gave.0 ∙ above known.openat-answer.result known.if-answer-lt0.is ∙ ap pos (sym known.folder.is) in
+    let (_, _, story) = known.requires.io in
+    own_steps λ _.
+      settling_works (opens_folder _ _ _ _ _ _ story (respelled (ap (λ them. opening_folder [ them ]) name) it).0 is)
+
+-- Once the folder is flushed or not, only its file has to be closed.
+settled : {before after : List Exchange} {unread : List ℕ} {s : State} {file : ℕ} {answer : ℤ}
+    → Story before unread (settles s file)
+    → (it : Appends (request "fsync" [ file ] []) before after)
+    → answer ≡ it.call.result
+    → ((n : ℕ) → answer ≡ pos n → Story after unread (leaves s file (bytes "ok")))
+      × ((n : ℕ) → answer ≡ negsuc n → Story after unread (leaves s file unsure))
+settled story it same =
+    (λ n is. has_settled _ _ _ _ _ _ story it (sym same ∙ is), λ n is. cannot_settle _ _ _ _ _ _ story it (sym same ∙ is))
+
+pub settle-close-always {𝓁} : needs.settle-close-always-goal {𝓁}
+settle-close-always known =
+    let name = folder_name {path = known.args.path.now} known.folder-name.ensures.value known.push.ensures.value known.push-2.ensures.value
+      known.deref.ensures.value in
+    let (it, gave) = known.openat-answer.ensures.io in
+    let is = sym gave.0 ∙ above known.openat-answer.result known.if-answer-lt0.is ∙ ap pos (sym known.folder.is) in
+    let (_, _, story) = known.requires.io in
+    let told = opens_folder _ _ _ _ _ _ story (respelled (ap (λ them. opening_folder [ them ]) name) it).0 is in
+    let (flushed, gave_it) = known.fsync.ensures.io in
+    let ways = settled told flushed gave_it.0 in
+    own_steps λ _ closed.
+      (elim known.match-checked.branch [
+        | inl way ↦
+            let (n, good) = known.checked.ensures.good _ way.in-Ok.is in
+            closing_works (ways.0 n good) closed
+        | inr way ↦
+            let (n, bad, _) = known.checked.ensures.bad _ way.in-Err.is in
+            closing_works (ways.1 n bad) closed
+      ])
+
+pub settle-returns {𝓁} : needs.settle-returns-goal {𝓁}
+settle-returns known =
+    let name = folder_name {path = known.args.path.now} known.folder-name.ensures.value known.push.ensures.value known.push-2.ensures.value
+      known.deref.ensures.value in
+    let (it, gave) = known.openat-answer.ensures.io in
+    let is = sym gave.0 ∙ above known.openat-answer.result known.if-answer-lt0.is ∙ ap pos (sym known.folder.is) in
+    let (flushed, gave_it) = known.fsync.ensures.io in
+    record {
+      plain = tt;
+      io = λ unread s story.
+          let told = opens_folder _ _ _ _ _ _ story (respelled (ap (λ them. opening_folder [ them ]) name) it).0 is in
+          let ways = settled told flushed gave_it.0 in
+          let finish : (reply : List ℕ)
+              → known.match-checked.reply ≡ reply
+              → Story known.fsync.io unread (leaves s known.folder.result reply)
+              → Story known.close.io unread (answers s (known.match-checked.reply ++ [ 10 ])) =
+            λ reply same before.
+              subst (λ them. Story known.close.io unread (answers s (them ++ [ 10 ]))) (sym same)
+                (closes _ _ _ _ _ _ before known.close.ensures.io.0) in
+          elim known.match-checked.branch [
+            | inl way ↦
+                let (n, good) = known.checked.ensures.good _ way.in-Ok.is in
+                finish _ (way.reply-is ∙ equal_clones (bytes "ok") _ way.from-reply.ensures.value) (ways.0 n good)
+            | inr way ↦
+                let (n, bad, _) = known.checked.ensures.bad _ way.in-Err.is in
+                finish _ (way.reply-is ∙ equal_clones unsure _ way.from-reply-in-Err.ensures.value) (ways.1 n bad)
+          ];
+    }
+
+-- ---- The whole save
+
+begins_save : {calls : List Exchange} {unread : List ℕ} {s : State} {path : List ℕ}
+    → Asked calls unread s (saves_file path) → Story calls unread (looks s path)
+begins_save asked = saves _ asked.line _ _ _ asked.story asked.is_whole asked.its_response
+
+looked_is : {calls : List Exchange} {unread : List ℕ} {s : State} {path : List ℕ}
+    (result : Result (Option ℕ) (List ℕ)) (rights : Option ℕ)
+    → result ≡ Ok rights → LookedOr calls unread s path result → Story calls unread (tries s path rights first_letter)
+looked_is {calls} {unread} {s} {path} result rights is = subst (LookedOr calls unread s path) is
+
+made_is : {calls : List Exchange} {unread : List ℕ} {s : State} {path : List ℕ} {rights : Option ℕ}
+    (result : Result (ℕ × ℕ) (List ℕ)) (made : ℕ × ℕ)
+    → result ≡ Ok made → MadeOr calls unread s path rights result
+    → Story calls unread (begins_to_store s path rights made.0 made.1)
+made_is {calls} {unread} {s} {path} {rights} result made is = subst (MadeOr calls unread s path rights) is
+
+pub store-look-requires {𝓁} : needs.store-look-requires-goal {𝓁}
+store-look-requires known =
+    let (unread, s, _, asked) = known.requires.io in
+    record { plain = known.requires.plain; io = (unread, s, begins_save asked) }
+
+pub store-make-requires {𝓁} : needs.store-make-requires-goal {𝓁}
+store-make-requires known =
+    let (unread, s, _, asked) = known.requires.io in
+    record {
+      plain = known.requires.plain;
+      io = (unread, s, _, looked_is _ _ known.in-Ok.is (known.look.ensures.io unread s (begins_save asked)));
+    }
+
+pub store-returns-in-Err {𝓁} : needs.store-returns-in-Err-goal {𝓁}
+store-returns-in-Err known =
+    record {
+      plain = tt;
+      io = λ unread s holds asked.
+          subst (LookedOr known.look.io unread s known.args.path.now) known.in-Err.is
+            (known.look.ensures.io unread s (begins_save asked));
+    }
+
+pub store-returns-in-Err-2 {𝓁} : needs.store-returns-in-Err-2-goal {𝓁}
+store-returns-in-Err-2 known =
+    record {
+      plain = tt;
+      io = λ unread s holds asked.
+          subst (MadeOr known.make.io unread s known.args.path.now known.in-Ok.field-0) known.in-Err-make.is
+            (known.make.ensures.io unread s _
+              (looked_is _ _ known.in-Ok.is (known.look.ensures.io unread s (begins_save asked))));
+    }
+
+pub store-fill-requires {𝓁} : needs.store-fill-requires-goal {𝓁}
+store-fill-requires known =
+    let (unread, s, holds, asked) = known.requires.io in
+    let made_it = made_is _ _ known.in-Ok-make.is
+      (known.make.ensures.io unread s _ (looked_is _ _ known.in-Ok.is (known.look.ensures.io unread s (begins_save asked)))) in
+    let text : known.deref-2.result.now ≡ write s.now =
+      known.deref-2.ensures.value ∙ known.write-text.ensures.value ∙ ap write known.deref.ensures.value
+      ∙ ap write holds.now in
+    record { plain = tt; io = (unread, s, _, _, text, made_it) }
+
+pub store-close-always {𝓁} : needs.store-close-always-goal {𝓁}
+store-close-always known =
+    let (unread, s, holds, asked) = known.requires.io in
+    let made_it = made_is _ _ known.in-Ok-make.is
+      (known.make.ensures.io unread s _ (looked_is _ _ known.in-Ok.is (known.look.ensures.io unread s (begins_save asked)))) in
+    let text : known.deref-2.result.now ≡ write s.now =
+      known.deref-2.ensures.value ∙ known.write-text.ensures.value ∙ ap write known.deref.ensures.value
+      ∙ ap write holds.now in
+    let filled_it = step_is _ _ known.in-Err-fill.is (known.fill.ensures.io unread s _ _ text made_it) in
+    own_steps λ _. giving_up_works filled_it
+
+pub store-discard-requires {𝓁} : needs.store-discard-requires-goal {𝓁}
+store-discard-requires known =
+    let (unread, s, holds, asked) = known.requires.io in
+    let made_it = made_is _ _ known.in-Ok-make.is
+      (known.make.ensures.io unread s _ (looked_is _ _ known.in-Ok.is (known.look.ensures.io unread s (begins_save asked)))) in
+    let text : known.deref-2.result.now ≡ write s.now =
+      known.deref-2.ensures.value ∙ known.write-text.ensures.value ∙ ap write known.deref.ensures.value
+      ∙ ap write holds.now in
+    let filled_it = step_is _ _ known.in-Err-fill.is (known.fill.ensures.io unread s _ _ text made_it) in
+    record {
+      plain = record { path = known.requires.plain.path; letter = subst HasLetter known.in-Ok-make.is known.make.ensures.plain.letter };
+      io = (unread, s,
+          subst (λ reply. Story known.close.io unread (discards s known.args.path.now known.in-Ok-make.field-0.0 reply))
+            (sym known.refused.ensures.value) (gives_up _ _ _ _ _ _ _ _ filled_it known.close.ensures.io.0));
+    }
+
+pub store-returns-in-Err-3 {𝓁} : needs.store-returns-in-Err-3-goal {𝓁}
+store-returns-in-Err-3 known =
+    record {
+      plain = tt;
+      io = λ unread s holds asked.
+          let made_it = made_is _ _ known.in-Ok-make.is
+            (known.make.ensures.io unread s _ (looked_is _ _ known.in-Ok.is (known.look.ensures.io unread s (begins_save asked)))) in
+          let text : known.deref-2.result.now ≡ write s.now =
+            known.deref-2.ensures.value ∙ known.write-text.ensures.value ∙ ap write known.deref.ensures.value
+            ∙ ap write holds.now in
+          let filled_it = step_is _ _ known.in-Err-fill.is (known.fill.ensures.io unread s _ _ text made_it) in
+          subst (λ reply. Story known.discard.io unread (answers s (reply ++ [ 10 ])))
+            (sym known.discard.ensures.plain.same)
+            (known.discard.ensures.io unread s
+              (subst (λ reply. Story known.close.io unread (discards s known.args.path.now known.in-Ok-make.field-0.0 reply))
+                (sym known.refused.ensures.value) (gives_up _ _ _ _ _ _ _ _ filled_it known.close.ensures.io.0)));
+    }
+
+pub store-close-2-always {𝓁} : needs.store-close-2-always-goal {𝓁}
+store-close-2-always known =
+    let (unread, s, holds, asked) = known.requires.io in
+    let made_it = made_is _ _ known.in-Ok-make.is
+      (known.make.ensures.io unread s _ (looked_is _ _ known.in-Ok.is (known.look.ensures.io unread s (begins_save asked)))) in
+    let text : known.deref-2.result.now ≡ write s.now =
+      known.deref-2.ensures.value ∙ known.write-text.ensures.value ∙ ap write known.deref.ensures.value
+      ∙ ap write holds.now in
+    let filled_it = step_is _ _ known.in-Ok-fill.is (known.fill.ensures.io unread s _ _ text made_it) in
+    own_steps λ _. finishing_works filled_it
+
+pub store-discard-in-Err-requires {𝓁} : needs.store-discard-in-Err-requires-goal {𝓁}
+store-discard-in-Err-requires known =
+    let (unread, s, holds, asked) = known.requires.io in
+    let made_it = made_is _ _ known.in-Ok-make.is
+      (known.make.ensures.io unread s _ (looked_is _ _ known.in-Ok.is (known.look.ensures.io unread s (begins_save asked)))) in
+    let text : known.deref-2.result.now ≡ write s.now =
+      known.deref-2.ensures.value ∙ known.write-text.ensures.value ∙ ap write known.deref.ensures.value
+      ∙ ap write holds.now in
+    let filled_it = step_is _ _ known.in-Ok-fill.is (known.fill.ensures.io unread s _ _ text made_it) in
+    let (it, gave) = known.close-2.ensures.io in
+    let (n, is, is_number) = known.checked.ensures.bad _ known.in-Err-checked.is in
+    record {
+      plain = record { path = known.requires.plain.path; letter = subst HasLetter known.in-Ok-make.is known.make.ensures.plain.letter };
+      io = (unread, s,
+          subst (λ reply. Story known.close-2.io unread (discards s known.args.path.now known.in-Ok-make.field-0.0 reply))
+            (ap refused (sym is_number) ∙ sym known.refused-in-Err.ensures.value)
+            (cannot_close _ _ _ _ _ _ _ _ filled_it it (sym gave.0 ∙ is)));
+    }
+
+pub store-returns-in-Err-4 {𝓁} : needs.store-returns-in-Err-4-goal {𝓁}
+store-returns-in-Err-4 known =
+    let (it, gave) = known.close-2.ensures.io in
+    let (n, is, is_number) = known.checked.ensures.bad _ known.in-Err-checked.is in
+    record {
+      plain = tt;
+      io = λ unread s holds asked.
+          let made_it = made_is _ _ known.in-Ok-make.is
+            (known.make.ensures.io unread s _ (looked_is _ _ known.in-Ok.is (known.look.ensures.io unread s (begins_save asked)))) in
+          let text : known.deref-2.result.now ≡ write s.now =
+            known.deref-2.ensures.value ∙ known.write-text.ensures.value ∙ ap write known.deref.ensures.value
+            ∙ ap write holds.now in
+          let filled_it = step_is _ _ known.in-Ok-fill.is (known.fill.ensures.io unread s _ _ text made_it) in
+          subst (λ reply. Story known.discard-in-Err.io unread (answers s (reply ++ [ 10 ])))
+            (sym known.discard-in-Err.ensures.plain.same)
+            (known.discard-in-Err.ensures.io unread s
+              (subst (λ reply. Story known.close-2.io unread (discards s known.args.path.now known.in-Ok-make.field-0.0 reply))
+                (ap refused (sym is_number) ∙ sym known.refused-in-Err.ensures.value)
+                (cannot_close _ _ _ _ _ _ _ _ filled_it it (sym gave.0 ∙ is))));
+    }
+
+pub store-replace-requires {𝓁} : needs.store-replace-requires-goal {𝓁}
+store-replace-requires known =
+    let (unread, s, holds, asked) = known.requires.io in
+    let made_it = made_is _ _ known.in-Ok-make.is
+      (known.make.ensures.io unread s _ (looked_is _ _ known.in-Ok.is (known.look.ensures.io unread s (begins_save asked)))) in
+    let text : known.deref-2.result.now ≡ write s.now =
+      known.deref-2.ensures.value ∙ known.write-text.ensures.value ∙ ap write known.deref.ensures.value
+      ∙ ap write holds.now in
+    let filled_it = step_is _ _ known.in-Ok-fill.is (known.fill.ensures.io unread s _ _ text made_it) in
+    let (it, gave) = known.close-2.ensures.io in
+    let (n, is) = known.checked.ensures.good _ known.in-Ok-checked.is in
+    record {
+      plain = record { path = known.requires.plain.path; letter = subst HasLetter known.in-Ok-make.is known.make.ensures.plain.letter };
+      io = (unread, s, is_ready _ _ _ _ _ _ _ _ filled_it it (sym gave.0 ∙ is));
+    }
+
+pub store-returns {𝓁} : needs.store-returns-goal {𝓁}
+store-returns known =
+    let (it, gave) = known.close-2.ensures.io in
+    let (n, is) = known.checked.ensures.good _ known.in-Ok-checked.is in
+    record {
+      plain = tt;
+      io = λ unread s holds asked.
+          let made_it = made_is _ _ known.in-Ok-make.is
+            (known.make.ensures.io unread s _ (looked_is _ _ known.in-Ok.is (known.look.ensures.io unread s (begins_save asked)))) in
+          let text : known.deref-2.result.now ≡ write s.now =
+            known.deref-2.ensures.value ∙ known.write-text.ensures.value ∙ ap write known.deref.ensures.value
+            ∙ ap write holds.now in
+          let filled_it = step_is _ _ known.in-Ok-fill.is (known.fill.ensures.io unread s _ _ text made_it) in
+          known.replace.ensures.io unread s (is_ready _ _ _ _ _ _ _ _ filled_it it (sym gave.0 ∙ is));
+    }

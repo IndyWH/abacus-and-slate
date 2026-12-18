@@ -1,0 +1,60 @@
+Abacus and Slate
+Copyright 2026 Herath M W I Herath
+
+The code in this repository is free software under the GNU Affero General Public License, version 3 or (at your
+option) any later version. The text is in LICENSE. It comes with no warranty.
+
+This project is not made or endorsed by Anthropic.
+
+
+1. Rattle
+
+Both proved programs, bin/abacus-engine and bin/slate-core, are built with Rattle, and have parts of Rattle
+built into them. Rattle's own notice says:
+
+    Rattle
+    Copyright 2026 Anthropic PBC
+
+    This product includes software developed at Anthropic PBC.
+
+Rattle is under the Apache License 2.0. The text is in LICENSES/Apache-2.0-Rattle.txt. Its full notices are in
+LICENSES/Rattle-NOTICE.txt and LICENSES/Rattle-third-party-NOTICE.txt.
+
+The parts of Rattle that are built into both programs are:
+
+- library/core, library/alloc and library/std: numbers, text, lists of bytes, comparing, printing numbers
+- library/heap: the memory allocator
+- library/os: thread-local storage
+- the start-up code, the error messages and the system calls that Rattle's compiler adds
+
+Nothing else of Rattle is in this repository. The specifications and proofs here use Rattle's by name only.
+The windows, bin/abacus and bin/slate, have no Rattle code in them.
+
+Some of those library files are Rattle's versions of other projects' code, which Anthropic modified:
+
+- Rust's standard library. Copyright (c) The Rust Project Contributors. MIT or Apache-2.0.
+  LICENSES/Rust-COPYRIGHT.txt, LICENSES/Rust-MIT.txt, LICENSES/Rust-Apache-2.0.txt
+  In library/core, library/alloc and library/std.
+- mimalloc. Copyright (c) 2018-2025 Microsoft Corporation, Daan Leijen. MIT.
+  LICENSES/mimalloc-MIT.txt
+  In library/heap.
+- wyhash. Copyright (C) 2019-2025 Diego Barrios Romero. MIT or Apache-2.0.
+  LICENSES/wyhash-MIT.txt, LICENSES/wyhash-Apache-2.0.txt
+  In library/core (one small file, and in bin/slate-core only).
+
+This list was made from the names of the functions in the built programs. The compiler can merge a small
+function into another one, and its name is then gone. Rattle's third-party notice covers those too.
+
+
+2. The font in Slate
+
+slate/window/fonts has Liberation Sans, unchanged, and bin/slate has it built in.
+Digitized data copyright (c) 2010 Google Corporation with Reserved Font Arimo, Tinos and Cousine.
+Copyright (c) 2012 Red Hat, Inc. with Reserved Font Name Liberation.
+SIL Open Font License 1.1. The text is in slate/window/fonts/LICENSE.txt.
+
+
+3. The Rust crates in the windows
+
+The windows use egui, eframe and other crates from crates.io. Cargo downloads them while building. Each has its
+own licence. LICENSES/Rust-crates.txt lists them. If you give someone a built window, pass those licences on too.

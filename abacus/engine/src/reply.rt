@@ -1,0 +1,36 @@
+// Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The answer to one line, as text.
+
+use crate::evaluate::{Outcome, evaluate};
+use crate::tokens::split;
+
+ghost { use Rattle.engine.specs.Machine as machine };
+ghost { use Rattle.engine.specs.Meaning as meaning };
+
+fn show(outcome: Outcome) -> Vec<u8>
+    ensures { result ≡ meaning.show outcome }
+{
+    match outcome {
+        Outcome::Answer(n) => n.to_string().into_bytes(),
+        Outcome::TooLarge => Vec::from(b"Error: too large"),
+        Outcome::DivideByZero => Vec::from(b"Error: divide by zero"),
+    }
+}
+
+fn outcome(line: &[u8]) -> Option<Outcome>
+    ensures { result ≡ machine.outcome line.now }
+{
+    let Some(tokens) = split(line) else { return None };
+    evaluate(&tokens)
+}
+
+/// This is the theorem about the arithmetic. `main` has the one about what is read and printed.
+pub fn reply(line: &[u8]) -> Vec<u8>
+    ensures { specs.IsReply line.now result }
+{
+    match outcome(line) {
+        Some(outcome) => show(outcome),
+        None => Vec::from(b"Error: cannot read"),
+    }
+}

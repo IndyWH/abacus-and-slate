@@ -1,0 +1,154 @@
+-- Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+-- What one more read or write does to the calls so far.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.engine.specs use
+    HasRead, IsLine, IsReply, Left, StillReading, Working, has_line_feed, has_succeeded, is_end, is_ours
+from Rattle.std.specs.System.Io use
+    Exchange, Reads, StartsWith, Writes, bytes_in, bytes_out, bytes_read, count_of, decode, is_transfer
+from Rattle.std.specs.Lemmas.Io use
+    all_and_one_more, append_assoc, append_nothing, count_is, is_a_read, is_a_write, or_true,
+    read_adds_input, read_adds_no_output, take-drop, write_adds_no_input, write_adds_output
+from Rattle.std.types use io-Errno
+from RattleGenerated.Prelude use Err, Ok, Result
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleLanguage.Options use all, any
+from native.Bool use eqb
+from native.List use drop, take
+from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub as_result : ℤ → Result ℕ io-Errno
+as_result = decode Ok λ error. Err (record { field-0 = error })
+
+was_count : (answer : ℤ) (count : ℕ) → as_result answer ≡ Ok count → answer ≡ pos count
+was_count (pos own) count is = let same : own ≡ count = cc only is in ap pos same
+was_count (negsuc _) _ is = absurd (cc only is)
+
+any_and_one_more : (test : Exchange → Bool) (calls : List Exchange) (call : Exchange)
+    → any test (calls ++ [ call ]) ≡ any test calls || test call
+any_and_one_more test [] call = go (test call)
+  where
+    go : (a : Bool) → a || false ≡ a
+    go true = refl
+    go false = refl
+any_and_one_more test (first ∷ rest) call =
+    ap (test first ||◌) (any_and_one_more test rest call) ∙ go (test first) (any test rest) (test call)
+  where
+    go : (a b c : Bool) → a || (b || c) ≡ (a || b) || c
+    go true _ _ = refl
+    go false _ _ = refl
+
+still_true : (a b c : Bool) → a || b ≡ true → a || (b || c) ≡ true
+still_true true _ _ _ = refl
+still_true false true _ _ = refl
+still_true false false _ is = absurd (cc only is)
+
+mod _ (io after : List Exchange) where
+  ours_after : (call : Exchange)
+      → io ++ [ call ] ≡ after
+      → is_ours call ≡ true
+      → all is_ours io ≡ true
+      → all is_ours after ≡ true
+  ours_after call is_next is so_far =
+      ap (all is_ours) (sym is_next) ∙ all_and_one_more is_ours io call is ∙ so_far
+
+  succeeded_after : {count : ℕ} (call : Exchange)
+      → io ++ [ call ] ≡ after
+      → call.result ≡ pos count
+      → all has_succeeded io ≡ true
+      → all has_succeeded after ≡ true
+  succeeded_after call is_next answered so_far =
+      ap (all has_succeeded) (sym is_next)
+      ∙ all_and_one_more has_succeeded io call (λ i. has_succeeded (record call { result = answered i }))
+      ∙ so_far
+
+  mod _ {size : ℕ} (so_far : StillReading io) (it : Reads 0 size io after) where
+    read_is_ours : all is_ours after ≡ true
+    read_is_ours =
+        ours_after it.call it.is_next (ap (◌|| is_transfer "write" 1 it.call) (is_a_read it)) so_far.only_ours
+
+    read_prints_nothing : bytes_out 1 after ≡ []
+    read_prints_nothing = read_adds_no_output it 1 ∙ append_nothing (bytes_out 1 io) ∙ so_far.no_output
+
+    pub reading_works : Working after
+    reading_works = (read_is_ours, inl read_prints_nothing)
+
+    pub has_read : (result : Result ℕ io-Errno) (buffer text : List ℕ) (count : ℕ)
+        → bytes_in 0 io ≡ text
+        → StartsWith buffer it.call
+        → result ≡ as_result it.call.result
+        → result ≡ Ok count
+        → StillReading after
+          × (bytes_in 0 after ≡ text ++ take count buffer)
+          × (count ≡ 0 → any is_end after ≡ true)
+    has_read result buffer text count is_text starts is_result is_ok =
+        let answered = was_count it.call.result count (sym is_result ∙ is_ok) in
+        (record {
+          only_ours = read_is_ours;
+          all_succeeded = succeeded_after it.call it.is_next answered so_far.all_succeeded;
+          no_output = read_prints_nothing;
+        },
+          read_adds_input it
+            ∙ (λ i. is_text i ++ sym starts i)
+            ∙ ap (λ n. text ++ take n buffer) (count_is it.call count answered),
+          λ is_zero.
+            ap (any is_end) (sym it.is_next)
+            ∙ any_and_one_more is_end io it.call
+            ∙ ap (any is_end io ||◌)
+                (λ i.
+                  is_a_read it i
+                  && elim ((answered ∙ ap pos is_zero) i) [ pos n ↦ eqb n 0 | negsuc _ ↦ false ])
+            ∙ or_true (any is_end io))
+
+  mod _ {waiting : List ℕ} (so_far : Left io waiting) (it : Writes 1 waiting io after) where
+    write_is_ours : all is_ours after ≡ true
+    write_is_ours =
+        ours_after it.call it.is_next
+          (ap (is_transfer "read" 0 it.call ||◌) (is_a_write it) ∙ or_true (is_transfer "read" 0 it.call))
+          so_far.only_ours
+
+    same_input : bytes_in 0 after ≡ bytes_in 0 io
+    same_input = write_adds_no_input it 0 ∙ append_nothing (bytes_in 0 io)
+
+    still_its_line : IsLine after so_far.line
+    still_its_line =
+        (so_far.is_line.0 ∙ ap (λ text. Rattle.engine.specs.first_line text) (sym same_input),
+          (λ i. has_line_feed (same_input i) || any is_end (sym it.is_next i))
+          ∙ ap (has_line_feed (bytes_in 0 io) ||◌) (any_and_one_more is_end io it.call)
+          ∙ still_true (has_line_feed (bytes_in 0 io)) (any is_end io) (is_end it.call) so_far.is_line.1)
+
+    still_its_reply : (count : ℕ)
+        → count_of it.call ≡ count
+        → bytes_out 1 after ++ drop count waiting ≡ so_far.reply ++ [ 10 ]
+    still_its_reply count is =
+        ap (λ n. bytes_out 1 after ++ drop n waiting) (sym is)
+        ∙ ap (◌++ drop (count_of it.call) waiting) (write_adds_output it)
+        ∙ append_assoc (bytes_out 1 io) _ _
+        ∙ ap (bytes_out 1 io ++◌) (take-drop (count_of it.call) waiting)
+        ∙ so_far.output
+
+    pub writing_works : Working after
+    writing_works = (write_is_ours,
+        inr
+          (so_far.line, so_far.reply, drop (count_of it.call) waiting, still_its_line, so_far.is_reply,
+            still_its_reply _ refl))
+
+    pub has_written : (result : Result ℕ io-Errno) (count : ℕ)
+        → result ≡ as_result it.call.result
+        → result ≡ Ok count
+        → Left after (drop count waiting)
+    has_written result count is_result is_ok =
+        let answered = was_count it.call.result count (sym is_result ∙ is_ok) in
+        record {
+          only_ours = write_is_ours;
+          all_succeeded = succeeded_after it.call it.is_next answered so_far.all_succeeded;
+          line = so_far.line;
+          is_line = still_its_line;
+          reply = so_far.reply;
+          is_reply = so_far.is_reply;
+          output = still_its_reply count (count_is it.call count answered);
+        }

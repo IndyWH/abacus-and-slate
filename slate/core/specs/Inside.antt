@@ -1,0 +1,284 @@
+-- Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+-- How the engine's own data stands for a state. The claims don't mention this.
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌<◌
+from Rattle.editor_core.specs.Document use Document, State
+from Rattle.editor_core.specs.Commands use
+    Response, can_save, is_path, loaded_reply, loaded_state, opens_file, refused, replies, respond, saves_file
+from Rattle.editor_core.specs.Markdown use read, write
+from Rattle.editor_core.specs.Story use
+    NoLineFeed, Phase, Story, abandons, answers, begins_to_store, discards, ended, first_letter, leaves, loads, looks,
+    ready, replaced, stopped, stored, stores, tries, waits
+from Rattle.editor_core.types use
+    Load, Reply, Store, Response as RawResponse, document-Cell as Cell, document-Change as Change,
+    document-Editor as Editor
+from Rattle.std.specs.System.Io use Exchange
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from native.List use drop, length, take
+from std.Bool use Bool, false, true
+from std.List use List, [], reverse, ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+
+abbrev pub put : (at count : ℕ) (new : List Cell) → Document → Document
+put at count new document = take at document ++ (new ++ drop (at + count) document)
+
+-- The change turned one document into the other.
+abbrev pub Turns : Change → (before after : Document) → Type 0
+Turns change before after =
+    (front : Document) × (back : Document) × (length front ≡ change.at)
+    × (before ≡ front ++ (change.old ++ back))
+    × (after ≡ front ++ (change.new ++ back))
+
+-- The last change comes first.
+abbrev pub IsPast : (now : Document) → List Change → List Document → Type 0
+IsPast now [] [] = Unit {0}
+IsPast now [] (_ ∷ _) = ⊥
+IsPast now (_ ∷ _) [] = ⊥
+IsPast now (change ∷ changes) (before ∷ past) = Turns change before now × IsPast before changes past
+
+abbrev pub IsFuture : (now : Document) → List Change → List Document → Type 0
+IsFuture now [] [] = Unit {0}
+IsFuture now [] (_ ∷ _) = ⊥
+IsFuture now (_ ∷ _) [] = ⊥
+IsFuture now (change ∷ changes) (after ∷ future) = Turns change now after × IsFuture after changes future
+
+pub record Holds (editor : Editor) (s : State) : Type 0 where
+  pub now : editor.cells ≡ s.now
+  pub past : IsPast s.now (reverse editor.done) s.past
+  pub future : IsFuture s.now (reverse editor.undone) s.future
+
+-- The function either took the step, or the step gives nothing and the state is as it was.
+abbrev pub MovedTo : Option State → State → Editor → Bool → Type 0
+MovedTo (Some after) s new result = (result ≡ true) × Holds new after
+MovedTo None s new result = (result ≡ false) × Holds new s
+
+abbrev pub Moves : (State → Option State) → (old new : Editor) → Bool → Type 0
+Moves step old new result = (s : State) → Holds old s → MovedTo (step s) s new result
+
+abbrev pub IsSound : Editor → Type 0
+IsSound editor = (s : State) × Holds editor s
+
+-- ---- What the functions with system calls say to each other. Each speaks of any story that fits its start.
+
+abbrev pub Responds : Response → State → Editor → RawResponse → Type 0
+Responds (replies after reply) s new (Reply text) = (text ≡ reply) × Holds new after
+Responds (opens_file path) s new (Load its) = (its ≡ path) × Holds new s
+Responds (saves_file path) s new (Store its) = (its ≡ path) × Holds new s
+Responds _ _ _ _ = ⊥
+
+abbrev pub HasPath : RawResponse → Type 0
+HasPath (Reply _) = Unit {0}
+HasPath (Load path) = is_path path ≡ true
+HasPath (Store path) = can_save path ≡ true
+
+-- A whole line has come in, and calls for this response.
+pub record Asked (calls : List Exchange) (unread : List ℕ) (s : State) (response : Response) : Type 0 where
+  pub line : List ℕ
+  pub is_whole : NoLineFeed line
+  pub its_response : respond s line ≡ response
+  pub story : Story calls (line ++ 10 ∷ unread) (waits s)
+
+-- `load` can start with this path, and `store` too.
+abbrev pub CanOpen : List Exchange → (path : List ℕ) → Type 0
+CanOpen calls path = (unread : List ℕ) × (s : State) × Asked calls unread s (opens_file path)
+
+abbrev pub OpenedOr : (calls : List Exchange) → List ℕ → State → Result ℕ (List ℕ) → Type 0
+OpenedOr calls unread s (Ok file) = Story calls unread (loads s file [])
+OpenedOr calls unread s (Err reply) = Story calls unread (answers s (reply ++ [ 10 ]))
+
+abbrev pub HasOpened : (old new : List Exchange) → (path : List ℕ) → Result ℕ (List ℕ) → Type 0
+HasOpened old new path result =
+    (unread : List ℕ) (s : State) → Asked old unread s (opens_file path) → OpenedOr new unread s result
+
+abbrev pub CanLoad : List Exchange → (file : ℕ) → Type 0
+CanLoad calls file = (unread : List ℕ) × (s : State) × Story calls unread (loads s file [])
+
+abbrev pub LoadedOr : (calls : List Exchange) → List ℕ → State → (file : ℕ) → Result (List ℕ) ℕ → Type 0
+LoadedOr calls unread s file (Ok content) =
+    Story calls unread (leaves (loaded_state s (read content)) file (loaded_reply (read content)))
+LoadedOr calls unread s file (Err error) = Story calls unread (leaves s file (refused error))
+
+abbrev pub HasLoaded : (old new : List Exchange) → (file : ℕ) → Result (List ℕ) ℕ → Type 0
+HasLoaded old new file result =
+    (unread : List ℕ) (s : State) → Story old unread (loads s file []) → LoadedOr new unread s file result
+
+-- ---- The steps of a save
+
+abbrev pub IsGood : ℤ → Type 0
+IsGood answer = (n : ℕ) × (answer ≡ pos n)
+
+abbrev pub IsError : ℤ → ℕ → Type 0
+IsError answer error = (n : ℕ) × (answer ≡ negsuc n) × (error ≡ suc n)
+
+abbrev pub CanLook : List Exchange → (path : List ℕ) → Type 0
+CanLook calls path = (unread : List ℕ) × (s : State) × Story calls unread (looks s path)
+
+abbrev pub LookedOr : (calls : List Exchange) → List ℕ → State → (path : List ℕ)
+    → Result (Option ℕ) (List ℕ) → Type 0
+LookedOr calls unread s path (Ok rights) = Story calls unread (tries s path rights first_letter)
+LookedOr calls unread s path (Err reply) = Story calls unread (answers s (reply ++ [ 10 ]))
+
+abbrev pub HasLooked : (old new : List Exchange) → (path : List ℕ) → Result (Option ℕ) (List ℕ) → Type 0
+HasLooked old new path result =
+    (unread : List ℕ) (s : State) → Story old unread (looks s path) → LookedOr new unread s path result
+
+abbrev pub CanMake : List Exchange → (path : List ℕ) → Type 0
+CanMake calls path =
+    (unread : List ℕ) × (s : State) × (rights : Option ℕ) × Story calls unread (tries s path rights first_letter)
+
+abbrev pub HasLetter : Result (ℕ × ℕ) (List ℕ) → Type 0
+HasLetter (Ok made) = 0 < made.0
+HasLetter (Err _) = Unit {0}
+
+abbrev pub MadeOr : (calls : List Exchange) → List ℕ → State → (path : List ℕ) → (rights : Option ℕ)
+    → Result (ℕ × ℕ) (List ℕ) → Type 0
+MadeOr calls unread s path rights (Ok made) = Story calls unread (begins_to_store s path rights made.0 made.1)
+MadeOr calls unread s path rights (Err reply) = Story calls unread (answers s (reply ++ [ 10 ]))
+
+abbrev pub HasMade : (old new : List Exchange) → (path : List ℕ) → Result (ℕ × ℕ) (List ℕ) → Type 0
+HasMade old new path result =
+    (unread : List ℕ) (s : State) (rights : Option ℕ)
+    → Story old unread (tries s path rights first_letter)
+    → MadeOr new unread s path rights result
+
+abbrev pub CanSet : List Exchange → (rights : Option ℕ) → (file : ℕ) → Type 0
+CanSet calls rights file =
+    (unread : List ℕ) × (s : State) × (path : List ℕ) × (letter : ℕ)
+    × Story calls unread (begins_to_store s path rights letter file)
+
+-- What a step on the open file leaves: the next phase, or a save that gives up.
+abbrev pub StepOr : {A : Type 0} (calls : List Exchange) → List ℕ → State → (path : List ℕ) → (letter file : ℕ)
+    → (next : Phase) → Result A ℕ → Type 0
+StepOr calls unread s path letter file next (Ok _) = Story calls unread next
+StepOr calls unread s path letter file next (Err error) =
+    Story calls unread (abandons s path letter file (refused error))
+
+abbrev pub HasSet : {A : Type 0} (old new : List Exchange) → (rights : Option ℕ) → (file : ℕ) → Result A ℕ → Type 0
+HasSet old new rights file result =
+    (unread : List ℕ) (s : State) (path : List ℕ) (letter : ℕ)
+    → Story old unread (begins_to_store s path rights letter file)
+    → StepOr new unread s path letter file (stores s path letter file (write s.now)) result
+
+abbrev pub CanStore : List Exchange → (file : ℕ) → List ℕ → Type 0
+CanStore calls file bytes =
+    (unread : List ℕ) × (s : State) × (path : List ℕ) × (letter : ℕ)
+    × Story calls unread (stores s path letter file bytes)
+
+abbrev pub HasStored : {A : Type 0} (old new : List Exchange) → (file : ℕ) → List ℕ → Result A ℕ → Type 0
+HasStored old new file bytes result =
+    (unread : List ℕ) (s : State) (path : List ℕ) (letter : ℕ)
+    → Story old unread (stores s path letter file bytes)
+    → StepOr new unread s path letter file (stores s path letter file []) result
+
+abbrev pub CanFlush : List Exchange → (file : ℕ) → Type 0
+CanFlush calls file = CanStore calls file []
+
+abbrev pub HasFlushed : {A : Type 0} (old new : List Exchange) → (file : ℕ) → Result A ℕ → Type 0
+HasFlushed old new file result =
+    (unread : List ℕ) (s : State) (path : List ℕ) (letter : ℕ)
+    → Story old unread (stores s path letter file [])
+    → StepOr new unread s path letter file (stored s path letter file) result
+
+abbrev pub CanFill : List Exchange → (rights : Option ℕ) → (file : ℕ) → (text : List ℕ) → Type 0
+CanFill calls rights file text =
+    (unread : List ℕ) × (s : State) × (path : List ℕ) × (letter : ℕ) × (text ≡ write s.now)
+    × Story calls unread (begins_to_store s path rights letter file)
+
+abbrev pub HasFilled : {A : Type 0} (old new : List Exchange) → (rights : Option ℕ) → (file : ℕ) → (text : List ℕ)
+    → Result A ℕ → Type 0
+HasFilled old new rights file text result =
+    (unread : List ℕ) (s : State) (path : List ℕ) (letter : ℕ)
+    → text ≡ write s.now
+    → Story old unread (begins_to_store s path rights letter file)
+    → StepOr new unread s path letter file (stored s path letter file) result
+
+abbrev pub CanDiscard : List Exchange → (path : List ℕ) → (letter : ℕ) → (reply : List ℕ) → Type 0
+CanDiscard calls path letter reply =
+    (unread : List ℕ) × (s : State) × Story calls unread (discards s path letter reply)
+
+abbrev pub HasDiscarded : (old new : List Exchange) → (path : List ℕ) → (letter : ℕ) → (reply : List ℕ) → Type 0
+HasDiscarded old new path letter reply =
+    (unread : List ℕ) (s : State)
+    → Story old unread (discards s path letter reply)
+    → Story new unread (answers s (reply ++ [ 10 ]))
+
+abbrev pub CanSettle : List Exchange → (path : List ℕ) → Type 0
+CanSettle calls path = (unread : List ℕ) × (s : State) × Story calls unread (replaced s path)
+
+abbrev pub HasSettled : (old new : List Exchange) → (path reply : List ℕ) → Type 0
+HasSettled old new path reply =
+    (unread : List ℕ) (s : State)
+    → Story old unread (replaced s path)
+    → Story new unread (answers s (reply ++ [ 10 ]))
+
+abbrev pub CanReplace : List Exchange → (path : List ℕ) → (letter : ℕ) → Type 0
+CanReplace calls path letter = (unread : List ℕ) × (s : State) × Story calls unread (ready s path letter)
+
+abbrev pub HasReplaced : (old new : List Exchange) → (path : List ℕ) → (letter : ℕ) → (reply : List ℕ) → Type 0
+HasReplaced old new path letter reply =
+    (unread : List ℕ) (s : State)
+    → Story old unread (ready s path letter)
+    → Story new unread (answers s (reply ++ [ 10 ]))
+
+abbrev pub Loads : (old new : List Exchange) → (path : List ℕ) → (before after : Editor) → List ℕ → Type 0
+Loads old new path before after reply =
+    (unread : List ℕ) (s : State)
+    → Holds before s
+    → Asked old unread s (opens_file path)
+    → (later : State) × Holds after later × Story new unread (answers later (reply ++ [ 10 ]))
+
+abbrev pub CanSave : List Exchange → (path : List ℕ) → Editor → Type 0
+CanSave calls path editor =
+    (unread : List ℕ) × (s : State) × Holds editor s × Asked calls unread s (saves_file path)
+
+abbrev pub Saves : (old new : List Exchange) → (path : List ℕ) → Editor → List ℕ → Type 0
+Saves old new path editor reply =
+    (unread : List ℕ) (s : State)
+    → Holds editor s
+    → Asked old unread s (saves_file path)
+    → Story new unread (answers s (reply ++ [ 10 ]))
+
+abbrev pub CanPrint : List Exchange → List ℕ → Type 0
+CanPrint calls text = (unread : List ℕ) × (s : State) × Story calls unread (answers s text)
+
+abbrev pub PrintedOr : {A E : Type 0} (calls : List Exchange) → List ℕ → State → Result A E → Type 0
+PrintedOr calls unread s (Ok _) = Story calls unread (waits s)
+PrintedOr calls unread s (Err _) = Story calls unread stopped
+
+abbrev pub HasPrinted : {A E : Type 0} (old new : List Exchange) → List ℕ → Result A E → Type 0
+HasPrinted old new text result =
+    (unread : List ℕ) (s : State) → Story old unread (answers s text) → PrintedOr new unread s result
+
+abbrev pub CanServe : List Exchange → Editor → (line : List ℕ) → Type 0
+CanServe calls editor line =
+    (unread : List ℕ) × (s : State) × Holds editor s × NoLineFeed line × Story calls (line ++ 10 ∷ unread) (waits s)
+
+abbrev pub Answers : (old new : List Exchange) → (before after : Editor) → (line reply : List ℕ) → Type 0
+Answers old new before after line reply =
+    (unread : List ℕ) (s : State)
+    → Holds before s
+    → NoLineFeed line
+    → Story old (line ++ 10 ∷ unread) (waits s)
+    → (later : State) × Holds after later × Story new unread (answers later (reply ++ [ 10 ]))
+
+abbrev pub HasServed : {A E : Type 0} (old new : List Exchange) → (before after : Editor) → (line : List ℕ)
+    → Result A E → Type 0
+HasServed old new before after line result =
+    (unread : List ℕ) (s : State)
+    → Holds before s
+    → NoLineFeed line
+    → Story old (line ++ 10 ∷ unread) (waits s)
+    → (later : State) × Holds after later × PrintedOr new unread later result
+
+abbrev pub HasRun : {A E : Type 0} (calls : List Exchange) → Result A E → Type 0
+HasRun calls (Ok _) = (unread : List ℕ) × (s : State) × Story calls unread (ended s)
+HasRun calls (Err _) = (unread : List ℕ) × Story calls unread stopped
+
+-- Between two bytes of the input.
+pub record Reading (calls : List Exchange) (editor : Editor) (line more : List ℕ) : Type 0 where
+  pub s : State
+  pub holds : Holds editor s
+  pub is_part : NoLineFeed line
+  pub story : Story calls (line ++ more) (waits s)

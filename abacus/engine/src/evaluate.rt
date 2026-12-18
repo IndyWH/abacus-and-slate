@@ -1,0 +1,271 @@
+// Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Works out a line's tokens, from left to right. It keeps its own stack, so deep brackets are fine.
+
+use crate::tokens::Token;
+
+ghost { use Rattle.engine.specs.Machine as machine };
+ghost { use Rattle.engine.specs.Meaning as meaning };
+
+#[derive(Clone, Copy)]
+pub enum Op {
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    Remainder,
+}
+
+#[derive(Clone, Copy)]
+pub enum Outcome {
+    Answer(i64),
+    TooLarge,
+    DivideByZero,
+}
+
+/// A left side and its operator, which wait for the right side.
+#[derive(Clone, Copy)]
+pub enum Waiting {
+    Empty,
+    Left(Outcome, Op),
+}
+
+/// What is open between two brackets, as in `1 - 2 * ..`.
+#[derive(Clone, Copy)]
+pub struct Level {
+    sum: Waiting,
+    product: Waiting,
+    /// A minus sign stands before the bracket.
+    negative: bool,
+}
+
+/// What can come next.
+#[derive(Clone, Copy)]
+pub enum Place {
+    /// The start of a number or bracket.
+    Operand,
+    /// The same, after its minus sign.
+    Negated,
+    /// What follows a number or bracket with this value.
+    After(Outcome),
+}
+
+#[derive(Drop)]
+pub struct State {
+    outer: Vec<Level>,
+    here: Level,
+    place: Place,
+}
+
+/// A number and its sign.
+fn literal(negative: bool, number: u64) -> Outcome
+    ensures { result ≡ machine.literal negative number }
+{
+    if negative {
+        if number <= 9_223_372_036_854_775_808 {
+            Outcome::Answer((0 - number as i128) as i64)
+        } else {
+            Outcome::TooLarge
+        }
+    } else if number <= 9_223_372_036_854_775_807 {
+        Outcome::Answer(number as i64)
+    } else {
+        Outcome::TooLarge
+    }
+}
+
+fn checked(value: Option<i64>) -> Outcome
+    ensures { result ≡ machine.from_option value }
+{
+    match value {
+        Some(n) => Outcome::Answer(n),
+        None => Outcome::TooLarge,
+    }
+}
+
+fn apply(op: Op, a: i64, b: i64) -> Outcome
+    ensures { result ≡ meaning.apply op a b }
+{
+    match op {
+        Op::Add => checked(a.checked_add(b)),
+        Op::Subtract => checked(a.checked_sub(b)),
+        Op::Multiply => checked(a.checked_mul(b)),
+        Op::Divide => {
+            if b == 0 {
+                return Outcome::DivideByZero;
+            }
+            checked(a.checked_div(b))
+        }
+        Op::Remainder => {
+            if b == 0 {
+                return Outcome::DivideByZero;
+            }
+            // The least number divided by -1 is too large, though the remainder isn't.
+            if b == -1 {
+                return Outcome::Answer(0);
+            }
+            checked(a.checked_rem(b))
+        }
+    }
+}
+
+fn combine(op: Op, left: Outcome, right: Outcome) -> Outcome
+    ensures { result ≡ meaning.combine op left right }
+{
+    let Outcome::Answer(a) = left else { return left };
+    let Outcome::Answer(b) = right else { return right };
+    apply(op, a, b)
+}
+
+fn negate(value: Outcome) -> Outcome
+    ensures { result ≡ meaning.negate value }
+{
+    let Outcome::Answer(a) = value else { return value };
+    checked(a.checked_neg())
+}
+
+fn finish(waiting: Waiting, right: Outcome) -> Outcome
+    ensures { result ≡ machine.finish waiting right }
+{
+    match waiting {
+        Waiting::Empty => right,
+        Waiting::Left(left, op) => combine(op, left, right),
+    }
+}
+
+/// The value of all that the brackets hold.
+fn close(level: Level, last: Outcome) -> Outcome
+    ensures { result ≡ machine.close level last }
+{
+    let value = finish(level.sum, finish(level.product, last));
+    if level.negative { negate(value) } else { value }
+}
+
+fn fresh(negative: bool) -> Level
+    ensures { result ≡ machine.fresh negative }
+{
+    Level {
+        sum: Waiting::Empty,
+        product: Waiting::Empty,
+        negative,
+    }
+}
+
+fn sum_operator(level: Level, value: Outcome, op: Op) -> Level
+    ensures { result ≡ machine.sum_operator level value op }
+{
+    let left = finish(level.sum, finish(level.product, value));
+    Level {
+        sum: Waiting::Left(left, op),
+        product: Waiting::Empty,
+        negative: level.negative,
+    }
+}
+
+fn product_operator(level: Level, value: Outcome, op: Op) -> Level
+    ensures { result ≡ machine.product_operator level value op }
+{
+    let left = finish(level.product, value);
+    Level {
+        sum: level.sum,
+        product: Waiting::Left(left, op),
+        negative: level.negative,
+    }
+}
+
+/// Takes the start of an operand, after a minus sign if `negative`.
+fn operand(mut outer: Vec<Level>, here: Level, negative: bool, token: Token) -> Option<State>
+    ensures { result ≡ machine.operand outer here negative token }
+{
+    match token {
+        Token::Number(number) => Some(State {
+            outer,
+            here,
+            place: Place::After(literal(negative, number)),
+        }),
+        Token::Open => {
+            outer.push(here);
+            Some(State {
+                outer,
+                here: fresh(negative),
+                place: Place::Operand,
+            })
+        }
+        Token::Minus => {
+            if negative {
+                return None;
+            }
+            Some(State {
+                outer,
+                here,
+                place: Place::Negated,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Takes what follows an operand.
+fn operator(mut outer: Vec<Level>, here: Level, value: Outcome, token: Token) -> Option<State>
+    ensures { result ≡ machine.operator outer here value token }
+{
+    let here = match token {
+        Token::Plus => sum_operator(here, value, Op::Add),
+        Token::Minus => sum_operator(here, value, Op::Subtract),
+        Token::Star => product_operator(here, value, Op::Multiply),
+        Token::Slash => product_operator(here, value, Op::Divide),
+        Token::Rem => product_operator(here, value, Op::Remainder),
+        Token::Close => {
+            return match outer.pop() {
+                Some(around) => Some(State {
+                    outer,
+                    here: around,
+                    place: Place::After(close(here, value)),
+                }),
+                None => None,
+            };
+        }
+        Token::Number(_) => return None,
+        Token::Open => return None,
+    };
+    Some(State {
+        outer,
+        here,
+        place: Place::Operand,
+    })
+}
+
+fn step(state: State, token: Token) -> Option<State>
+    ensures { result ≡ machine.step state token }
+{
+    let State { outer, here, place } = state;
+    match place {
+        Place::Operand => operand(outer, here, false, token),
+        Place::Negated => operand(outer, here, true, token),
+        Place::After(value) => operator(outer, here, value, token),
+    }
+}
+
+pub fn evaluate(tokens: &[Token]) -> Option<Outcome>
+    ensures { result ≡ machine.run machine.start tokens.now }
+{
+    let mut state = State {
+        outer: Vec::new(),
+        here: fresh(false),
+        place: Place::Operand,
+    };
+    for &token in tokens {
+        match step(state, token) {
+            Some(after) => state = after,
+            None => return None,
+        }
+    }
+    let State { outer, here, place } = state;
+    if outer.len() > 0 {
+        return None;
+    }
+    match place {
+        Place::After(value) => Some(close(here, value)),
+        _ => None,
+    }
+}

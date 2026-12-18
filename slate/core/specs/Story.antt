@@ -1,0 +1,318 @@
+-- Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+-- Everything that the program may do, call by call. `main` keeps to this story at every moment, even if it is
+-- stopped halfway. A call that fits no line below can't happen.
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.editor_core.specs.Commands use
+    Response, loaded_reply, loaded_state, opens_file, refused, replies, respond, saves_file
+from Rattle.editor_core.specs.Document use State, opened
+from Rattle.editor_core.specs.Markdown use read, write
+from Rattle.editor_core.specs.Saving use
+    close_it, facts_of, flush, look_at, make_new, not_replaceable, open_folder, remove, rename_to, rights_of,
+    set_rights, temporary, unsure
+from Rattle.std.specs.System.Io use Exchange, Reads, Writes, bytes_read
+from Rattle.std.specs.System.Linux use Appends, request
+from RattleDenotation.Platform use SystemRequest
+from RattleGenerated.Prelude use None, Option, Some
+from RattleIntegers.Integer use negsuc, pos
+from RattleLanguage.Options use any
+from native.Bool use eqb
+from native.List use drop
+from std.Bool use false
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+from text.TextBytes use bytes
+
+pub data Phase : Type 0 where
+  -- It waits for the next line.
+  waits : State → Phase
+  -- It reads a file that it opened, and has this much of it.
+  loads : State → (file : ℕ) → (content : List ℕ) → Phase
+  -- ---- A save, step by step. `letter` is the last one of the temporary file's name.
+  -- It looks whether there is an old file.
+  looks : State → (path : List ℕ) → Phase
+  -- It makes the temporary file. If there is an old file, `rights` are that one's.
+  tries : State → (path : List ℕ) → (rights : Option ℕ) → (letter : ℕ) → Phase
+  -- The temporary file is open and empty, and gets the old one's rights first.
+  sets : State → (path : List ℕ) → (rights letter file : ℕ) → Phase
+  -- It writes the temporary file, and this much is left.
+  stores : State → (path : List ℕ) → (letter file : ℕ) → (left : List ℕ) → Phase
+  -- All is written, and safely on the disk.
+  stored : State → (path : List ℕ) → (letter file : ℕ) → Phase
+  -- The temporary file is closed too, so it may take the old one's place now.
+  ready : State → (path : List ℕ) → (letter : ℕ) → Phase
+  -- It has taken that place. The folder still has to be flushed.
+  replaced : State → (path : List ℕ) → Phase
+  settles : State → (folder : ℕ) → Phase
+  -- Something went wrong. It still has to close the temporary file, then to remove it, and then to give this reply.
+  abandons : State → (path : List ℕ) → (letter file : ℕ) → (reply : List ℕ) → Phase
+  discards : State → (path : List ℕ) → (letter : ℕ) → (reply : List ℕ) → Phase
+  -- ----
+  -- It still has to close the file, and then to give this reply.
+  leaves : State → (file : ℕ) → (reply : List ℕ) → Phase
+  -- It gives a reply, and this much of it is left.
+  answers : State → (left : List ℕ) → Phase
+  -- The input has ended.
+  ended : State → Phase
+  -- Linux refused to read the input or to write the output, so it gives up.
+  stopped : Phase
+
+abbrev pub NoLineFeed : List ℕ → Type 0
+NoLineFeed text = any (eqb 10) text ≡ false
+
+-- 0xffffff9c is the working directory. The flags are those of a plain open to read.
+abbrev pub open_to_read : (path : List ℕ) → SystemRequest
+open_to_read path = request "openat" [ 0xffffff9c, 0x80100, 0 ] [ path ++ [ 0 ] ]
+
+-- The letter `a`
+abbrev pub first_letter : ℕ
+first_letter = 97
+
+-- The temporary file is open. A new file keeps the rights that Linux gives it.
+abbrev pub begins_to_store : State → (path : List ℕ) → (rights : Option ℕ) → (letter file : ℕ) → Phase
+begins_to_store s path (Some rights) letter file = sets s path rights letter file
+begins_to_store s path None letter file = stores s path letter file (write s.now)
+
+-- Files 0, 1 and 2 are the standard streams. If one was closed, Linux may give its number to a file.
+abbrev pub stream_is_closed : List ℕ
+stream_is_closed = bytes "error: a standard stream is closed"
+
+-- `calls` are all of the program's system calls. `unread` is input that it has and hasn't answered yet.
+pub data Story : (calls : List Exchange) → (unread : List ℕ) → Phase → Type 0 where
+  -- It starts with an empty document.
+  begins : Story [] [] (waits (opened []))
+
+  -- It asks for more input only when every whole line has its answer.
+  listens : (before after : List Exchange) (unread : List ℕ) (s : State) (size count : ℕ)
+      → Story before unread (waits s)
+      → NoLineFeed unread
+      → (it : Reads 0 size before after)
+      → it.call.result ≡ pos (suc count)
+      → Story after (unread ++ bytes_read it.call) (waits s)
+  hears_the_end : (before after : List Exchange) (unread : List ℕ) (s : State) (size : ℕ)
+      → Story before unread (waits s)
+      → NoLineFeed unread
+      → (it : Reads 0 size before after)
+      → it.call.result ≡ pos 0
+      → Story after unread (ended s)
+  cannot_listen : (before after : List Exchange) (unread : List ℕ) (s : State) (size error : ℕ)
+      → Story before unread (waits s)
+      → (it : Reads 0 size before after)
+      → it.call.result ≡ negsuc error
+      → Story after unread stopped
+
+  -- A line that needs no file.
+  handles : (calls : List Exchange) (line unread : List ℕ) (s after : State) (reply : List ℕ)
+      → Story calls (line ++ 10 ∷ unread) (waits s)
+      → NoLineFeed line
+      → respond s line ≡ replies after reply
+      → Story calls unread (answers after (reply ++ [ 10 ]))
+
+  -- A line that opens a file.
+  opens : (before after : List Exchange) (line unread : List ℕ) (s : State) (path : List ℕ) (file : ℕ)
+      → Story before (line ++ 10 ∷ unread) (waits s)
+      → NoLineFeed line
+      → respond s line ≡ opens_file path
+      → (it : Appends (open_to_read path) before after)
+      → it.call.result ≡ pos file
+      → 3 ≤ file
+      → Story after unread (loads s file [])
+  opens_a_stream : (before after : List Exchange) (line unread : List ℕ) (s : State) (path : List ℕ) (file : ℕ)
+      → Story before (line ++ 10 ∷ unread) (waits s)
+      → NoLineFeed line
+      → respond s line ≡ opens_file path
+      → (it : Appends (open_to_read path) before after)
+      → it.call.result ≡ pos file
+      → file < 3
+      → Story after unread (leaves s file stream_is_closed)
+  cannot_open : (before after : List Exchange) (line unread : List ℕ) (s : State) (path : List ℕ) (error : ℕ)
+      → Story before (line ++ 10 ∷ unread) (waits s)
+      → NoLineFeed line
+      → respond s line ≡ opens_file path
+      → (it : Appends (open_to_read path) before after)
+      → it.call.result ≡ negsuc error
+      → Story after unread (answers s (refused (suc error) ++ [ 10 ]))
+
+  loads_more : (before after : List Exchange) (unread : List ℕ) (s : State) (file size count : ℕ)
+      (content : List ℕ)
+      → Story before unread (loads s file content)
+      → (it : Reads file size before after)
+      → it.call.result ≡ pos (suc count)
+      → Story after unread (loads s file (content ++ bytes_read it.call))
+  -- At the file's end, its whole content is read as Markdown.
+  has_loaded : (before after : List Exchange) (unread : List ℕ) (s : State) (file size : ℕ) (content : List ℕ)
+      → Story before unread (loads s file content)
+      → (it : Reads file size before after)
+      → it.call.result ≡ pos 0
+      → Story after unread (leaves (loaded_state s (read content)) file (loaded_reply (read content)))
+  cannot_load : (before after : List Exchange) (unread : List ℕ) (s : State) (file size error : ℕ)
+      (content : List ℕ)
+      → Story before unread (loads s file content)
+      → (it : Reads file size before after)
+      → it.call.result ≡ negsuc error
+      → Story after unread (leaves s file (refused (suc error)))
+
+  -- A line that saves.
+  saves : (calls : List Exchange) (line unread : List ℕ) (s : State) (path : List ℕ)
+      → Story calls (line ++ 10 ∷ unread) (waits s)
+      → NoLineFeed line
+      → respond s line ≡ saves_file path
+      → Story calls unread (looks s path)
+  finds_old : (before after : List Exchange) (unread : List ℕ) (s : State) (path : List ℕ) (rights count : ℕ)
+      → Story before unread (looks s path)
+      → (it : Appends (look_at path) before after)
+      → it.call.result ≡ pos count
+      → rights_of (facts_of it.call) ≡ Some rights
+      → Story after unread (tries s path (Some rights) first_letter)
+  may_not_replace : (before after : List Exchange) (unread : List ℕ) (s : State) (path : List ℕ) (count : ℕ)
+      → Story before unread (looks s path)
+      → (it : Appends (look_at path) before after)
+      → it.call.result ≡ pos count
+      → rights_of (facts_of it.call) ≡ None
+      → Story after unread (answers s (not_replaceable ++ [ 10 ]))
+  -- Error 2 says that there is no such file.
+  finds_none : (before after : List Exchange) (unread : List ℕ) (s : State) (path : List ℕ)
+      → Story before unread (looks s path)
+      → (it : Appends (look_at path) before after)
+      → it.call.result ≡ negsuc 1
+      → Story after unread (tries s path None first_letter)
+  cannot_look : (before after : List Exchange) (unread : List ℕ) (s : State) (path : List ℕ) (error : ℕ)
+      → Story before unread (looks s path)
+      → (it : Appends (look_at path) before after)
+      → it.call.result ≡ negsuc error
+      → Story after unread (answers s (refused (suc error) ++ [ 10 ]))
+  makes : (before after : List Exchange) (unread : List ℕ) (s : State) (path : List ℕ) (rights : Option ℕ) (letter file : ℕ)
+      → Story before unread (tries s path rights letter)
+      → (it : Appends (make_new (temporary path letter)) before after)
+      → it.call.result ≡ pos file
+      → 3 ≤ file
+      → Story after unread (begins_to_store s path rights letter file)
+  makes_a_stream : (before after : List Exchange) (unread : List ℕ) (s : State) (path : List ℕ) (rights : Option ℕ) (letter file : ℕ)
+      → Story before unread (tries s path rights letter)
+      → (it : Appends (make_new (temporary path letter)) before after)
+      → it.call.result ≡ pos file
+      → file < 3
+      → Story after unread (abandons s path letter file stream_is_closed)
+  -- Error 17 says that there is a file of this name. Then it tries the next name.
+  is_taken : (before after : List Exchange) (unread : List ℕ) (s : State) (path : List ℕ) (rights : Option ℕ) (letter : ℕ)
+      → Story before unread (tries s path rights letter)
+      → (it : Appends (make_new (temporary path letter)) before after)
+      → it.call.result ≡ negsuc 16
+      → Story after unread (tries s path rights (letter + 1))
+  cannot_make : (before after : List Exchange) (unread : List ℕ) (s : State) (path : List ℕ) (rights : Option ℕ) (letter error : ℕ)
+      → Story before unread (tries s path rights letter)
+      → (it : Appends (make_new (temporary path letter)) before after)
+      → it.call.result ≡ negsuc error
+      → Story after unread (answers s (refused (suc error) ++ [ 10 ]))
+  has_set : (before after : List Exchange) (unread : List ℕ) (s : State) (path : List ℕ) (rights letter file count : ℕ)
+      → Story before unread (sets s path rights letter file)
+      → (it : Appends (set_rights file rights) before after)
+      → it.call.result ≡ pos count
+      → Story after unread (stores s path letter file (write s.now))
+  cannot_set : (before after : List Exchange) (unread : List ℕ) (s : State) (path : List ℕ) (rights letter file error : ℕ)
+      → Story before unread (sets s path rights letter file)
+      → (it : Appends (set_rights file rights) before after)
+      → it.call.result ≡ negsuc error
+      → Story after unread (abandons s path letter file (refused (suc error)))
+  stores_more : (before after : List Exchange) (unread : List ℕ) (s : State) (path : List ℕ) (letter file count : ℕ) (left : List ℕ)
+      → Story before unread (stores s path letter file left)
+      → (it : Writes file left before after)
+      → it.call.result ≡ pos count
+      → Story after unread (stores s path letter file (drop count left))
+  cannot_store : (before after : List Exchange) (unread : List ℕ) (s : State) (path : List ℕ) (letter file error : ℕ) (left : List ℕ)
+      → Story before unread (stores s path letter file left)
+      → (it : Writes file left before after)
+      → it.call.result ≡ negsuc error
+      → Story after unread (abandons s path letter file (refused (suc error)))
+  -- `fsync` returns once the file is on the disk.
+  has_stored : (before after : List Exchange) (unread : List ℕ) (s : State) (path : List ℕ) (letter file count : ℕ)
+      → Story before unread (stores s path letter file [])
+      → (it : Appends (flush file) before after)
+      → it.call.result ≡ pos count
+      → Story after unread (stored s path letter file)
+  cannot_flush : (before after : List Exchange) (unread : List ℕ) (s : State) (path : List ℕ) (letter file error : ℕ)
+      → Story before unread (stores s path letter file [])
+      → (it : Appends (flush file) before after)
+      → it.call.result ≡ negsuc error
+      → Story after unread (abandons s path letter file (refused (suc error)))
+  is_ready : (before after : List Exchange) (unread : List ℕ) (s : State) (path : List ℕ) (letter file count : ℕ)
+      → Story before unread (stored s path letter file)
+      → (it : Appends (close_it file) before after)
+      → it.call.result ≡ pos count
+      → Story after unread (ready s path letter)
+  cannot_close : (before after : List Exchange) (unread : List ℕ) (s : State) (path : List ℕ) (letter file error : ℕ)
+      → Story before unread (stored s path letter file)
+      → (it : Appends (close_it file) before after)
+      → it.call.result ≡ negsuc error
+      → Story after unread (discards s path letter (refused (suc error)))
+  -- Only here does anything happen to the old file.
+  replaces : (before after : List Exchange) (unread : List ℕ) (s : State) (path : List ℕ) (letter count : ℕ)
+      → Story before unread (ready s path letter)
+      → (it : Appends (rename_to (temporary path letter) path) before after)
+      → it.call.result ≡ pos count
+      → Story after unread (replaced s path)
+  cannot_replace : (before after : List Exchange) (unread : List ℕ) (s : State) (path : List ℕ) (letter error : ℕ)
+      → Story before unread (ready s path letter)
+      → (it : Appends (rename_to (temporary path letter) path) before after)
+      → it.call.result ≡ negsuc error
+      → Story after unread (discards s path letter (refused (suc error)))
+  opens_folder : (before after : List Exchange) (unread : List ℕ) (s : State) (path : List ℕ) (file : ℕ)
+      → Story before unread (replaced s path)
+      → (it : Appends (open_folder path) before after)
+      → it.call.result ≡ pos file
+      → Story after unread (settles s file)
+  cannot_open_folder : (before after : List Exchange) (unread : List ℕ) (s : State) (path : List ℕ) (error : ℕ)
+      → Story before unread (replaced s path)
+      → (it : Appends (open_folder path) before after)
+      → it.call.result ≡ negsuc error
+      → Story after unread (answers s (unsure ++ [ 10 ]))
+  -- Only now does it say that the file is saved.
+  has_settled : (before after : List Exchange) (unread : List ℕ) (s : State) (file count : ℕ)
+      → Story before unread (settles s file)
+      → (it : Appends (flush file) before after)
+      → it.call.result ≡ pos count
+      → Story after unread (leaves s file (bytes "ok"))
+  cannot_settle : (before after : List Exchange) (unread : List ℕ) (s : State) (file error : ℕ)
+      → Story before unread (settles s file)
+      → (it : Appends (flush file) before after)
+      → it.call.result ≡ negsuc error
+      → Story after unread (leaves s file unsure)
+  gives_up : (before after : List Exchange) (unread : List ℕ) (s : State) (path : List ℕ) (letter file : ℕ) (reply : List ℕ)
+      → Story before unread (abandons s path letter file reply)
+      → Appends (close_it file) before after
+      → Story after unread (discards s path letter reply)
+  removes : (before after : List Exchange) (unread : List ℕ) (s : State) (path : List ℕ) (letter : ℕ) (reply : List ℕ)
+      → Story before unread (discards s path letter reply)
+      → Appends (remove (temporary path letter)) before after
+      → Story after unread (answers s (reply ++ [ 10 ]))
+
+  closes : (before after : List Exchange) (unread : List ℕ) (s : State) (file : ℕ) (reply : List ℕ)
+      → Story before unread (leaves s file reply)
+      → Appends (close_it file) before after
+      → Story after unread (answers s (reply ++ [ 10 ]))
+
+  prints : (before after : List Exchange) (unread : List ℕ) (s : State) (count : ℕ) (left : List ℕ)
+      → Story before unread (answers s left)
+      → (it : Writes 1 left before after)
+      → it.call.result ≡ pos count
+      → Story after unread (answers s (drop count left))
+  cannot_print : (before after : List Exchange) (unread : List ℕ) (s : State) (error : ℕ) (left : List ℕ)
+      → Story before unread (answers s left)
+      → (it : Writes 1 left before after)
+      → it.call.result ≡ negsuc error
+      → Story after unread stopped
+  has_answered : (calls : List Exchange) (unread : List ℕ) (s : State)
+      → Story calls unread (answers s [])
+      → Story calls unread (waits s)
+
+-- At any moment, all calls so far make such a story.
+abbrev pub Working : List Exchange → Type 0
+Working calls = (unread : List ℕ) × (phase : Phase) × Story calls unread phase
+
+-- It ends with status 0 when the input has ended, and with 1 if Linux refused its input or output.
+abbrev pub Exits : (status : ℕ) → List Exchange → Type 0
+Exits status calls =
+    (unread : List ℕ)
+    × (((status ≡ 0) × (s : State) × Story calls unread (ended s)) ⊎ ((status ≡ 1) × Story calls unread stopped))

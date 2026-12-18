@@ -1,0 +1,314 @@
+-- Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+-- Tokens that run to a value fit some tree.
+
+from Rattle.engine.crate.proofs.Running use last_is
+from Rattle.engine.crate.proofs.Splitting use all_cut_down, cut_down
+use Rattle.engine.specs.Grammar as grammar
+from Rattle.engine.specs.Grammar use Fits, Kind, Tree, binary, factor, product, sum
+use Rattle.engine.specs.Machine as machine
+from Rattle.engine.specs.Machine use at, close, end_at, fresh, last_of, leave, run, start, step, step_at
+from Rattle.engine.types use
+    Add, After, Close, Divide, Empty, Left, Minus, Multiply, Negated, Number, Open, Operand, Plus, Rem,
+    Remainder, Slash, Star, Subtract, evaluate-Level as Level, evaluate-Outcome as Outcome,
+    evaluate-Place as Place, evaluate-State as State, evaluate-Waiting as Waiting,
+    tokens-Token as Token
+from RattleGenerated.Prelude use None, Option, Some
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- What the tokens so far have to be, for each state. The values don't matter here.
+
+abbrev SumPart : Waiting → List Token → Type 0
+SumPart Empty a = a ≡ []
+SumPart (Left _ _) a =
+    (b : List Token) × (x : Tree) × Fits sum b x × ((a ≡ b ++ [ Plus ]) ⊎ (a ≡ b ++ [ Minus ]))
+
+abbrev ProductPart : Waiting → List Token → Type 0
+ProductPart Empty a = a ≡ []
+ProductPart (Left _ _) a =
+    (b : List Token) × (x : Tree) × Fits product b x
+    × ((a ≡ b ++ [ Star ]) ⊎ (a ≡ b ++ [ Slash ]) ⊎ (a ≡ b ++ [ Rem ]))
+
+abbrev InLevel : Level → List Token → Type 0
+InLevel level a =
+    (b : List Token) × (c : List Token) × (a ≡ b ++ c) × SumPart level.sum b × ProductPart level.product c
+
+-- A bracket, and the minus sign that may stand before it.
+abbrev Opening : List Token → Type 0
+Opening a = (a ≡ [ Open ]) ⊎ (a ≡ [ Minus, Open ])
+
+data Around : List Level → List Token → Type 0 where
+  outside : Around [] []
+  inside : (outer : List Level) (here : Level) (a b opening : List Token)
+      → Around outer a
+      → InLevel here b
+      → Opening opening
+      → Around (outer ++ [ here ]) (a ++ (b ++ opening))
+
+abbrev InPlace : Place → List Token → Type 0
+InPlace Operand a = a ≡ []
+InPlace Negated a = a ≡ [ Minus ]
+InPlace (After _) a = (x : Tree) × Fits factor a x
+
+abbrev Stands : List Level → Level → Place → List Token → Type 0
+Stands outer here place all =
+    (a b c : List Token) × (all ≡ a ++ (b ++ c)) × Around outer a × InLevel here b × InPlace place c
+
+-- ---- Joining
+
+-- A left side, its operator and a right side.
+regroup : (a b : List Token) (token : Token) (c : List Token)
+    → a ≡ b ++ [ token ]
+    → b ++ token ∷ c ≡ a ++ c
+regroup a b token c is = sym (append_assoc b [ token ] c) ∙ ap (◌++ c) (sym is)
+
+to_product : (waiting : Waiting) (a b : List Token) (y : Tree)
+    → ProductPart waiting a
+    → Fits factor b y
+    → (z : Tree) × Fits product (a ++ b) z
+to_product Empty a b y is fits = (y, subst (λ t. Fits product (t ++ b) y) (sym is) (grammar.one_factor b y fits))
+to_product (Left _ _) a b y (c, x, left, inl is) fits =
+    (binary Multiply x y,
+      subst (λ t. Fits product t (binary Multiply x y)) (regroup a c Star b is) (grammar.times c b x y left fits))
+to_product (Left _ _) a b y (c, x, left, inr (inl is)) fits =
+    (binary Divide x y,
+      subst (λ t. Fits product t (binary Divide x y)) (regroup a c Slash b is) (grammar.over c b x y left fits))
+to_product (Left _ _) a b y (c, x, left, inr (inr is)) fits =
+    (binary Remainder x y,
+      subst (λ t. Fits product t (binary Remainder x y)) (regroup a c Rem b is) (grammar.modulo c b x y left fits))
+
+to_sum : (waiting : Waiting) (a b : List Token) (y : Tree)
+    → SumPart waiting a
+    → Fits product b y
+    → (z : Tree) × Fits sum (a ++ b) z
+to_sum Empty a b y is fits = (y, subst (λ t. Fits sum (t ++ b) y) (sym is) (grammar.one_product b y fits))
+to_sum (Left _ _) a b y (c, x, left, inl is) fits =
+    (binary Add x y, subst (λ t. Fits sum t (binary Add x y)) (regroup a c Plus b is) (grammar.add c b x y left fits))
+to_sum (Left _ _) a b y (c, x, left, inr is) fits =
+    (binary Subtract x y,
+      subst (λ t. Fits sum t (binary Subtract x y)) (regroup a c Minus b is) (grammar.subtract c b x y left fits))
+
+whole_level : (here : Level) (a b : List Token) (y : Tree)
+    → InLevel here a
+    → Fits factor b y
+    → (z : Tree) × Fits sum (a ++ b) z
+whole_level here a b y (c, d, is, in_sum, in_product) fits =
+    let (p, product_fits) = to_product here.product d b y in_product fits in
+    let (z, sum_fits) = to_sum here.sum c (d ++ b) p in_sum product_fits in
+    (z, subst (λ t. Fits sum t z) (sym (append_assoc c d b) ∙ ap (◌++ b) (sym is)) sum_fits)
+
+-- ---- One token
+
+-- The tokens so far, with one more at their end.
+one_more : (all a b c : List Token) (token : Token)
+    → all ≡ a ++ (b ++ c)
+    → all ++ [ token ] ≡ a ++ (b ++ (c ++ [ token ]))
+one_more all a b c token is =
+    ap (◌++ [ token ]) is ∙ append_assoc a (b ++ c) [ token ] ∙ ap (a ++◌) (append_assoc b c [ token ])
+
+fresh_level : (minus : Bool) → InLevel (fresh minus) []
+fresh_level minus = ([], [], refl, refl, refl)
+
+-- A new bracket, whose `opening` ends the tokens so far.
+opens : (outer : List Level) (here : Level) (minus : Bool) (all a b opening : List Token)
+    → all ≡ a ++ (b ++ opening)
+    → Around outer a
+    → InLevel here b
+    → Opening opening
+    → Stands (outer ++ [ here ]) (fresh minus) Operand all
+opens outer here minus all a b opening is around level is_open =
+    (a ++ (b ++ opening), [], [], is ∙ sym (append-nil (a ++ (b ++ opening))),
+      inside outer here a b opening around level is_open, fresh_level minus, refl)
+
+-- After an operator of a sum.
+after_sum : (outer : List Level) (here : Level) (v : Outcome) (token : Token) (all a b c : List Token) (x : Tree)
+    (left : Outcome) (op : _)
+    → (token ≡ Plus) ⊎ (token ≡ Minus)
+    → all ≡ a ++ (b ++ c)
+    → Around outer a
+    → InLevel here b
+    → Fits factor c x
+    → Stands outer (record { sum = Left left op; product = Empty; negative = here.negative }) Operand (all ++ [ token ])
+after_sum outer here v token all a b c x left op which is around level fits =
+    let (z, whole) = whole_level here b c x level fits in
+    let ends : ((b ++ c) ++ [ token ] ≡ (b ++ c) ++ [ Plus ]) ⊎ ((b ++ c) ++ [ token ] ≡ (b ++ c) ++ [ Minus ]) =
+      elim which [
+        | inl plus ↦ inl (ap (λ t. (b ++ c) ++ [ t ]) plus)
+        | inr minus ↦ inr (ap (λ t. (b ++ c) ++ [ t ]) minus)
+      ] in
+    (a, (b ++ c) ++ [ token ], [],
+      ap (◌++ [ token ]) is ∙ append_assoc a (b ++ c) [ token ]
+        ∙ ap (a ++◌) (sym (append-nil ((b ++ c) ++ [ token ]))),
+      around,
+      ((b ++ c) ++ [ token ], [], sym (append-nil ((b ++ c) ++ [ token ])), (b ++ c, z, whole, ends), refl),
+      refl)
+
+after_product : (outer : List Level) (here : Level) (token : Token) (all a b c : List Token) (x : Tree)
+    (left : Outcome) (op : _)
+    → (token ≡ Star) ⊎ (token ≡ Slash) ⊎ (token ≡ Rem)
+    → all ≡ a ++ (b ++ c)
+    → Around outer a
+    → InLevel here b
+    → Fits factor c x
+    → Stands outer (record { sum = here.sum; product = Left left op; negative = here.negative }) Operand (all ++ [ token ])
+after_product outer here token all a b c x left op which is around (d, e, b_is, in_sum, in_product) fits =
+    let (z, whole) = to_product here.product e c x in_product fits in
+    let ends : ((e ++ c) ++ [ token ] ≡ (e ++ c) ++ [ Star ]) ⊎ ((e ++ c) ++ [ token ] ≡ (e ++ c) ++ [ Slash ])
+        ⊎ ((e ++ c) ++ [ token ] ≡ (e ++ c) ++ [ Rem ]) =
+      elim which [
+        | inl star ↦ inl (ap (λ t. (e ++ c) ++ [ t ]) star)
+        | inr (inl slash) ↦ inr (inl (ap (λ t. (e ++ c) ++ [ t ]) slash))
+        | inr (inr rem) ↦ inr (inr (ap (λ t. (e ++ c) ++ [ t ]) rem))
+      ] in
+    let level_is : (b ++ c) ++ [ token ] ≡ d ++ ((e ++ c) ++ [ token ]) =
+      ap (λ t. (t ++ c) ++ [ token ]) b_is
+      ∙ ap (◌++ [ token ]) (append_assoc d e c)
+      ∙ append_assoc d (e ++ c) [ token ] in
+    (a, (b ++ c) ++ [ token ], [],
+      ap (◌++ [ token ]) is ∙ append_assoc a (b ++ c) [ token ]
+        ∙ ap (a ++◌) (sym (append-nil ((b ++ c) ++ [ token ]))),
+      around,
+      (d, (e ++ c) ++ [ token ], level_is, in_sum, (e ++ c, z, whole, ends)),
+      refl)
+
+-- A whole bracket is a factor.
+bracketed : (opening a : List Token) (x : Tree)
+    → Opening opening
+    → Fits sum a x
+    → (z : Tree) × Fits factor (opening ++ (a ++ [ Close ])) z
+bracketed opening a x (inl is) fits =
+    (x, subst (λ t. Fits factor (t ++ (a ++ [ Close ])) x) (sym is) (grammar.brackets a x fits))
+bracketed opening a x (inr is) fits =
+    (grammar.negative x,
+      subst (λ t. Fits factor (t ++ (a ++ [ Close ])) (grammar.negative x)) (sym is)
+        (grammar.minus_brackets a x fits))
+
+closes : (outer : List Level) (value : Outcome) (all a b : List Token) (x : Tree) (after : State)
+    → all ≡ a ++ b
+    → Around outer a
+    → Fits sum b x
+    → leave value (last_of outer) ≡ Some after
+    → Stands after.outer after.here after.place (all ++ [ Close ])
+closes _ value all _ b x after is outside fits leaving = absurd (cc only leaving)
+closes _ value all _ b x after is (inside outer here c d opening around level is_open) fits leaving =
+    let (z, whole) = bracketed opening b x is_open fits in
+    let left : Some (at outer here (After value)) ≡ Some after =
+      ap (leave value) (sym (last_is outer here)) ∙ leaving in
+    let state_is : at outer here (After value) ≡ after = cc only left in
+    let grouped : all ++ [ Close ] ≡ c ++ (d ++ (opening ++ (b ++ [ Close ]))) =
+      ap (◌++ [ Close ]) is
+      ∙ append_assoc (c ++ (d ++ opening)) b [ Close ]
+      ∙ append_assoc c (d ++ opening) (b ++ [ Close ])
+      ∙ ap (c ++◌) (append_assoc d opening (b ++ [ Close ])) in
+    subst (λ (it : State). Stands it.outer it.here it.place (all ++ [ Close ])) state_is
+      (c, d, opening ++ (b ++ [ Close ]), grouped, around, level, (z, whole))
+
+stands_by : (all : List Token) (before after : State)
+    → Some before ≡ Some after
+    → Stands before.outer before.here before.place all
+    → Stands after.outer after.here after.place all
+stands_by all before after is it =
+    let same : before ≡ after = cc only is in
+    subst (λ (state : State). Stands state.outer state.here state.place all) same it
+
+one_step : (outer : List Level) (here : Level) (place : Place) (token : Token) (all : List Token) (after : State)
+    → Stands outer here place all
+    → step_at outer here place (cut_down token) ≡ Some after
+    → Stands after.outer after.here after.place (all ++ [ token ])
+one_step outer here Operand (Number n) all after (a, b, c, is, around, level, empty) e =
+    stands_by _ _ after e
+      (a, b, [ Number n ], one_more all a b c (Number n) is ∙ ap (λ t. a ++ (b ++ (t ++ [ Number n ]))) empty,
+        around, level, (_, grammar.number n))
+one_step outer here Operand Minus all after (a, b, c, is, around, level, empty) e =
+    stands_by _ _ after e
+      (a, b, [ Minus ], one_more all a b c Minus is ∙ ap (λ t. a ++ (b ++ (t ++ [ Minus ]))) empty, around,
+        level, refl)
+one_step outer here Operand Open all after (a, b, c, is, around, level, empty) e =
+    stands_by _ _ after e
+      (opens outer here false _ a b [ Open ]
+        (one_more all a b c Open is ∙ ap (λ t. a ++ (b ++ (t ++ [ Open ]))) empty) around level (inl refl))
+one_step outer here Operand Plus all after _ e = absurd (cc only e)
+one_step outer here Operand Star all after _ e = absurd (cc only e)
+one_step outer here Operand Slash all after _ e = absurd (cc only e)
+one_step outer here Operand Rem all after _ e = absurd (cc only e)
+one_step outer here Operand Close all after _ e = absurd (cc only e)
+one_step outer here Negated (Number n) all after (a, b, c, is, around, level, minus) e =
+    stands_by _ _ after e
+      (a, b, [ Minus, Number n ],
+        one_more all a b c (Number n) is ∙ ap (λ t. a ++ (b ++ (t ++ [ Number n ]))) minus, around, level,
+        (_, grammar.minus_number n))
+one_step outer here Negated Open all after (a, b, c, is, around, level, minus) e =
+    stands_by _ _ after e
+      (opens outer here true _ a b [ Minus, Open ]
+        (one_more all a b c Open is ∙ ap (λ t. a ++ (b ++ (t ++ [ Open ]))) minus) around level (inr refl))
+one_step outer here Negated Minus all after _ e = absurd (cc only e)
+one_step outer here Negated Plus all after _ e = absurd (cc only e)
+one_step outer here Negated Star all after _ e = absurd (cc only e)
+one_step outer here Negated Slash all after _ e = absurd (cc only e)
+one_step outer here Negated Rem all after _ e = absurd (cc only e)
+one_step outer here Negated Close all after _ e = absurd (cc only e)
+one_step outer here (After v) Plus all after (a, b, c, is, around, level, (x, fits)) e =
+    stands_by _ _ after e (after_sum outer here v Plus all a b c x (machine.finish here.sum (machine.finish here.product v)) Add (inl refl) is around level fits)
+one_step outer here (After v) Minus all after (a, b, c, is, around, level, (x, fits)) e =
+    stands_by _ _ after e (after_sum outer here v Minus all a b c x (machine.finish here.sum (machine.finish here.product v)) Subtract (inr refl) is around level fits)
+one_step outer here (After v) Star all after (a, b, c, is, around, level, (x, fits)) e =
+    stands_by _ _ after e (after_product outer here Star all a b c x (machine.finish here.product v) Multiply (inl refl) is around level fits)
+one_step outer here (After v) Slash all after (a, b, c, is, around, level, (x, fits)) e =
+    stands_by _ _ after e (after_product outer here Slash all a b c x (machine.finish here.product v) Divide (inr (inl refl)) is around level fits)
+one_step outer here (After v) Rem all after (a, b, c, is, around, level, (x, fits)) e =
+    stands_by _ _ after e (after_product outer here Rem all a b c x (machine.finish here.product v) Remainder (inr (inr refl)) is around level fits)
+one_step outer here (After v) Close all after (a, b, c, is, around, level, (x, fits)) e =
+    let (z, whole) = whole_level here b c x level fits in
+    closes outer (close here v) all a (b ++ c) z after is around whole e
+one_step outer here (After v) (Number n) all after _ e = absurd (cc only e)
+one_step outer here (After v) Open all after _ e = absurd (cc only e)
+
+-- ---- All tokens
+
+nothing_around : (outer : List Level) (a : List Token) → Around outer a → outer ≡ [] → a ≡ []
+nothing_around _ _ outside _ = refl
+nothing_around _ _ (inside [] here a b opening _ _ _) is = absurd (cc only is)
+nothing_around _ _ (inside (_ ∷ _) here a b opening _ _ _) is = absurd (cc only is)
+
+at_the_end : (outer : List Level) (here : Level) (place : Place) (all : List Token) (value : Outcome)
+    → Stands outer here place all
+    → end_at outer here place ≡ Some value
+    → (x : Tree) × Fits sum all x
+at_the_end [] here (After v) all value (a, b, c, is, around, level, (x, fits)) _ =
+    let (z, whole) = whole_level here b c x level fits in
+    (z, subst (λ t. Fits sum t z) (sym (is ∙ ap (◌++ (b ++ c)) (nothing_around [] a around refl))) whole)
+at_the_end [] here Operand all value _ e = absurd (cc only e)
+at_the_end [] here Negated all value _ e = absurd (cc only e)
+at_the_end (_ ∷ _) here place all value _ e = absurd (cc only e)
+
+runs_fit : (tokens : List Token) (state : State) (all : List Token) (value : Outcome)
+    → Stands state.outer state.here state.place all
+    → run state (all_cut_down tokens) ≡ Some value
+    → (x : Tree) × Fits sum (all ++ tokens) x
+runs_fit [] state all value stands e =
+    let (x, fits) = at_the_end state.outer state.here state.place all value stands e in
+    (x, subst (λ t. Fits sum t x) (sym (append-nil all)) fits)
+runs_fit (token ∷ rest) state all value stands e =
+    go (step state (cut_down token)) refl (runs_fit rest) e
+  where
+    go : (stepped : Option State) → step state (cut_down token) ≡ stepped
+        → ((state : State) (all : List Token) (value : Outcome)
+          → Stands state.outer state.here state.place all
+          → run state (all_cut_down rest) ≡ Some value
+          → (x : Tree) × Fits sum (all ++ rest) x)
+        → elim stepped [ Some after ↦ run after (all_cut_down rest) | None ↦ None ] ≡ Some value
+        → (x : Tree) × Fits sum (all ++ token ∷ rest) x
+    go (Some after) is later found =
+        let next = one_step state.outer state.here state.place token all after stands is in
+        let (x, fits) = later after (all ++ [ token ]) value next found in
+        (x, subst (λ t. Fits sum t x) (append_assoc all [ token ] rest) fits)
+    go None is later found = absurd (cc only found)
+
+pub fits_if_it_runs : (tokens : List Token) (value : Outcome)
+    → run start (all_cut_down tokens) ≡ Some value
+    → (tree : Tree) × Fits sum tokens tree
+fits_if_it_runs tokens value e =
+    runs_fit tokens start [] value ([], [], [], refl, outside, fresh_level false, refl) e

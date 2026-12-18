@@ -1,0 +1,160 @@
+// Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The document, its edits, and its history.
+
+ghost { use Rattle.editor_core.specs.Document as document };
+ghost { use Rattle.editor_core.specs.Inside as inside };
+
+#[derive(Clone, Copy)]
+pub struct Marks {
+    pub bold: bool,
+    pub italic: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct Cell {
+    pub letter: char,
+    pub marks: Marks,
+}
+
+#[derive(Clone, Copy)]
+pub enum Mark {
+    Bold,
+    Italic,
+}
+
+/// Positions count characters. A range is `from` and `to`, and leaves out `to` itself.
+#[derive(Drop)]
+pub enum Edit {
+    Insert(usize, Marks, Vec<char>),
+    Delete(usize, usize),
+    SetMark(Mark, bool, usize, usize),
+}
+
+/// One edit, as it happened: at `at`, the characters `old` gave way to `new`.
+#[derive(Drop)]
+pub struct Change {
+    at: usize,
+    old: Vec<Cell>,
+    new: Vec<Cell>,
+}
+
+/// The history keeps only what each edit changed, so a long document costs little.
+#[derive(Drop)]
+pub struct Editor {
+    pub cells: Vec<Cell>,
+    done: Vec<Change>,
+    undone: Vec<Change>,
+}
+
+/// Puts `new` in the place of `count` characters.
+fn put(cells: &mut Vec<Cell>, at: usize, count: usize, new: &[Cell]) -> Vec<Cell>
+    requires { at + count ≤ length cells.old }
+    ensures new { cells.new ≡ inside.put at count new.now cells.old }
+    ensures old { result ≡ take count (drop at cells.old) }
+{
+    let mut back = cells.split_off(at + count);
+    let old = cells.split_off(at);
+    cells.extend_from_slice(new);
+    cells.append(&mut back);
+    old
+}
+
+fn with_marks(marks: Marks, text: &[char]) -> Vec<Cell>
+    ensures { result ≡ specs.map (document.cell marks) text.now }
+{
+    let mut cells = Vec::new();
+    for &letter in text {
+        cells.push(Cell { letter, marks });
+    }
+    cells
+}
+
+fn set(mark: Mark, on: bool, cells: &[Cell]) -> Vec<Cell>
+    ensures { result ≡ specs.map (document.set_cell mark on) cells.now }
+{
+    let mut after = Vec::new();
+    for &cell in cells {
+        let marks = match mark {
+            Mark::Bold => Marks { bold: on, italic: cell.marks.italic },
+            Mark::Italic => Marks { bold: cell.marks.bold, italic: on },
+        };
+        after.push(Cell { letter: cell.letter, marks });
+    }
+    after
+}
+
+impl Editor {
+    pub fn open(cells: Vec<Cell>) -> Editor
+        ensures { inside.Holds result (document.opened cells) }
+    {
+        Editor {
+            cells,
+            done: Vec::new(),
+            undone: Vec::new(),
+        }
+    }
+
+    fn replace(&mut self, at: usize, count: usize, new: Vec<Cell>)
+        requires { at + count ≤ length self.old.cells }
+        ensures {
+            (s : document.State) → inside.Holds self.old s
+              → inside.Holds self.new (document.state (s.now ∷ s.past) (inside.put at count new s.now) [])
+        }
+    {
+        let old = put(&mut self.cells, at, count, &new);
+        self.done.push(Change { at, old, new });
+        self.undone.clear();
+    }
+
+    /// Returns false, and changes nothing, if the edit isn't inside the document.
+    pub fn edit(&mut self, edit: Edit) -> bool
+        ensures { inside.Moves (document.edit edit) self.old self.new result }
+    {
+        let len = self.cells.len();
+        match edit {
+            Edit::Insert(at, marks, text) => {
+                if at > len {
+                    return false;
+                }
+                self.replace(at, 0, with_marks(marks, &text));
+            }
+            Edit::Delete(from, to) => {
+                if from > to || to > len {
+                    return false;
+                }
+                self.replace(from, to - from, Vec::new());
+            }
+            Edit::SetMark(mark, on, from, to) => {
+                if from > to || to > len {
+                    return false;
+                }
+                let new = set(mark, on, self.cells.split_at(to).0.split_at(from).1);
+                self.replace(from, to - from, new);
+            }
+        }
+        true
+    }
+
+    /// Returns false if there is nothing to undo.
+    pub fn undo(&mut self) -> bool
+        requires sound { inside.IsSound self.old }
+        ensures { inside.Moves document.undo self.old self.new result }
+    {
+        let Some(change) = self.done.pop() else { return false };
+        put(&mut self.cells, change.at, change.new.len(), &change.old);
+        self.undone.push(change);
+        true
+    }
+
+    /// Returns false if there is nothing to redo.
+    pub fn redo(&mut self) -> bool
+        requires sound { inside.IsSound self.old }
+        ensures { inside.Moves document.redo self.old self.new result }
+    {
+        let Some(change) = self.undone.pop() else { return false };
+        put(&mut self.cells, change.at, change.old.len(), &change.new);
+        self.done.push(change);
+        true
+    }
+}

@@ -1,0 +1,412 @@
+-- Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+-- Claim 7, and that the program only ever holds Unicode characters.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Prim.Native.String use String
+from Rattle.core.specs.Text.Utf8 use AreScalars, IsScalar, IsUtf8, encode_all
+from Rattle.editor_core.crate.proofs.Characters use decoded, decodes
+from Rattle.editor_core.specs.Claims use AreCharacters, Claim6Applies, Claim7
+from Rattle.editor_core.specs.Commands use
+    Response, alone, cut, deletion, insertion, can_save, is_path, letter_in, loaded_state, marked, moved, number, opens_file, or_else, parse,
+    parse_edit, parse_other, parse_set, range, replies, respond, respond_to, saves_file, setting, strip, then, unescape,
+    when, with_path
+from Rattle.editor_core.specs.Document use
+    Document, State, cell, delete, edit, edited, insert, is_inside, part, redo, redo_in, set_cell, set_range,
+    state, undo, undo_in
+from Rattle.editor_core.specs.Markdown use
+    ReadResult, before, decode, ends, plain, read, read_after, read_letters, switched
+from Rattle.editor_core.specs.Story use
+    Phase, Story, abandons, answers, begins, begins_to_store, cannot_close, cannot_flush, cannot_listen,
+    cannot_load, cannot_look, cannot_make, cannot_open, cannot_open_folder, cannot_print, cannot_replace,
+    cannot_set, cannot_settle, cannot_store, closes, discards, ended, finds_none, finds_old, gives_up,
+    handles, has_answered, has_loaded, has_set, has_settled, has_stored, hears_the_end, is_ready, is_taken,
+    leaves, listens, loads, loads_more, looks, makes, makes_a_stream, may_not_replace, opens,
+    opens_a_stream, opens_folder, prints, ready, removes, replaced, replaces, saves, sets, settles, stopped,
+    stored, stores, stores_more, tries, waits
+from Rattle.editor_core.types use
+    Apply, Bold, Delete, Insert, Italic, NotText, Open, Redo, Save, SetMark, Show, TooManyStars, Unclosed, Undo,
+    command-Command as Command, document-Cell as Cell, document-Edit as Edit, document-Mark as Mark,
+    document-Marks as Marks, markdown-Problem as Problem
+from RattleDenotation.Platform use Exchange, SystemRequest
+from RattleGenerated.Prelude use Err, None, Ok, Option, Some
+from native.Bool use eqb, ltb
+from native.List use drop, take
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- Documents of characters
+
+joined : (a b : Document) → AreCharacters a → AreCharacters b → AreCharacters (a ++ b)
+joined [] b _ of_b = of_b
+joined (it ∷ a) b of_a of_b = (of_a.0, joined a b of_a.1 of_b)
+
+of_take : (n : ℕ) (cells : Document) → AreCharacters cells → AreCharacters (take n cells)
+of_take zero cells _ = tt
+of_take (suc n) [] _ = tt
+of_take (suc n) (it ∷ rest) are = (are.0, of_take n rest are.1)
+
+of_drop : (n : ℕ) (cells : Document) → AreCharacters cells → AreCharacters (drop n cells)
+of_drop zero cells are = are
+of_drop (suc n) [] _ = tt
+of_drop (suc n) (it ∷ rest) are = of_drop n rest are.1
+
+of_marked : (mark : Mark) (on : Bool) (cells : Document)
+    → AreCharacters cells → AreCharacters (map (set_cell mark on) cells)
+of_marked mark on [] _ = tt
+of_marked mark on (it ∷ rest) are = (are.0, of_marked mark on rest are.1)
+
+of_cells : (marks : Marks) (text : List ℕ) → AreScalars text → AreCharacters (map (cell marks) text)
+of_cells marks [] _ = tt
+of_cells marks (letter ∷ rest) are = (are.0, of_cells marks rest are.1)
+
+abbrev OfCharacters : Edit → Type 0
+OfCharacters (Insert _ _ text) = AreScalars text
+OfCharacters (Delete _ _) = Unit {0}
+OfCharacters (SetMark _ _ _ _) = Unit {0}
+
+of_edited : (it : Edit) (document : Document)
+    → OfCharacters it → AreCharacters document → AreCharacters (edited it document)
+of_edited (Insert at marks text) document new are =
+    joined (take at document) _ (of_take at document are)
+      (joined (map (cell marks) text) (drop at document) (of_cells marks text new) (of_drop at document are))
+of_edited (Delete from to) document _ are =
+    joined (take from document) (drop to document) (of_take from document are) (of_drop to document are)
+of_edited (SetMark mark on from to) document _ are =
+    joined (take from document) _ (of_take from document are)
+      (joined (map (set_cell mark on) (part from to document)) (drop to document)
+        (of_marked mark on (part from to document) (of_take _ (drop from document) (of_drop from document are)))
+        (of_drop to document are))
+
+-- ---- Reading
+
+abbrev IsFine : ReadResult → Type 0
+IsFine (Ok document) = AreCharacters document
+IsFine (Err problem) = ¬ (problem ≡ NotText)
+
+fine_before : (start : Document) (result : ReadResult)
+    → AreCharacters start → IsFine result → IsFine (before start result)
+fine_before start (Ok rest) of_start fine = joined start rest of_start fine
+fine_before start (Err _) _ fine = fine
+
+fine_end : (marks : Marks) → IsFine (ends marks)
+fine_end marks = go (marks.bold || marks.italic)
+  where
+    go : (b : Bool) → IsFine (cond b (Err Unclosed) (Ok []))
+    go true = λ is. cc only is
+    go false = tt
+
+fine_either : (b : Bool) (x y : ReadResult) → IsFine x → IsFine y → IsFine (cond b x y)
+fine_either true _ _ fine _ = fine
+fine_either false _ _ _ fine = fine
+
+a_backslash : IsScalar 92
+a_backslash = inl omega
+
+fine : (marks : Marks) (stars : ℕ) (after_backslash : Bool) (letters : List ℕ)
+    → AreScalars letters → IsFine (read_after marks stars after_backslash letters)
+fine marks stars true [] _ = fine_before [ cell marks 92 ] (ends marks) (a_backslash, tt) (fine_end marks)
+fine marks stars false [] _ = fine_end (switched marks stars)
+fine marks stars true (letter ∷ rest) (is, are) =
+    let later = fine marks 0 false rest are in
+    fine_either _ _ _
+      (fine_before [ cell marks letter ] _ (is, tt) later)
+      (fine_before [ cell marks 92, cell marks letter ] _ (a_backslash, (is, tt)) later)
+fine marks stars false (letter ∷ rest) (is, are) =
+    let now = switched marks stars in
+    fine_either (eqb letter 42) _ _
+      (fine_either (ltb stars 3) _ _ (fine marks (suc stars) false rest are) λ same. cc only same)
+      (fine_either (eqb letter 92) _ _ (fine now 0 true rest are)
+        (fine_before [ cell now letter ] _ (is, tt) (fine now 0 false rest are)))
+
+reads : (content : List ℕ) (found : Option (List ℕ)) → decode content ≡ found
+    → (AreScalars (elim found [ Some letters ↦ letters | None ↦ [] ]) × IsUtf8 content × IsFine (read content))
+      ⊎ (read content ≡ Err NotText)
+reads content None is = inr (ap read_letters is)
+reads content (Some letters) is =
+    let (are, its) = decoded content letters is in
+    inl (are, (letters, are, its),
+        subst (λ it. IsFine (read_letters it)) (sym is) (fine plain 0 false letters are))
+
+pub claim7 : Claim7
+claim7 content =
+    elim (reads content (decode content) refl) [
+      | inl (_, valid, fine) ↦ go valid fine (read content) refl
+      | inr bad ↦ inr (NotText, bad, λ _. never bad (decode content) refl)
+    ]
+  where
+    go : IsUtf8 content → IsFine (read content) → (result : ReadResult) → read content ≡ result
+        → ((document : Document) × (read content ≡ Ok document) × AreCharacters document × IsUtf8 content)
+          ⊎ ((problem : Problem) × (read content ≡ Err problem) × ((problem ≡ NotText → ¬ IsUtf8 content)))
+    go valid fine (Ok document) is = inl (document, is, subst IsFine is fine, valid)
+    go valid fine (Err problem) is = inr (problem, is, λ same. absurd (subst IsFine is fine same))
+
+    -- `NotText` comes only from bytes that aren't UTF-8.
+    never : read content ≡ Err NotText → (found : Option (List ℕ)) → decode content ≡ found → ¬ IsUtf8 content
+    never bad found is valid =
+        let whole = decodes content valid in
+        let fine : IsFine (read content) =
+          subst (λ it. IsFine (read_letters it)) (sym whole)
+            (fine plain 0 false _ (decoded content _ whole).0) in
+        subst IsFine bad fine refl
+
+read_is_fine : (content : List ℕ) (document : Document) → read content ≡ Ok document → AreCharacters document
+read_is_fine content document is = go (reads content (decode content) refl)
+  where
+    go : {X : Type 0} → (X × IsUtf8 content × IsFine (read content)) ⊎ (read content ≡ Err NotText)
+        → AreCharacters document
+    go (inl (_, _, fine)) = subst IsFine is fine
+    go (inr bad) = absurd (cc only (is, bad))
+
+-- ---- Commands
+
+FineCommand : Option Command → Type 0
+FineCommand (Some (Apply it)) = OfCharacters it
+FineCommand (Some Undo) = Unit {0}
+FineCommand (Some Redo) = Unit {0}
+FineCommand (Some Show) = Unit {0}
+FineCommand (Some (Open _)) = Unit {0}
+FineCommand (Some (Save _)) = Unit {0}
+FineCommand None = Unit {0}
+
+none_fine : FineCommand None
+unfolding FineCommand
+none_fine = tt
+
+insert_fine : (at : ℕ) (marks : Marks) (letters : List ℕ)
+    → AreScalars letters → FineCommand (Some (Apply (Insert at marks letters)))
+unfolding FineCommand
+insert_fine at marks letters are = are
+
+delete_fine : (from to : ℕ) → FineCommand (Some (deletion from to))
+unfolding FineCommand
+delete_fine _ _ = tt
+
+set_fine : (mark : Mark) (on : Bool) (from to : ℕ) → FineCommand (Some (setting mark on from to))
+unfolding FineCommand
+set_fine _ _ _ _ = tt
+
+undo_fine : FineCommand (Some Undo)
+unfolding FineCommand
+undo_fine = tt
+
+redo_fine : FineCommand (Some Redo)
+unfolding FineCommand
+redo_fine = tt
+
+show_fine : FineCommand (Some Show)
+unfolding FineCommand
+show_fine = tt
+
+open_fine : (path : List ℕ) → FineCommand (Some (Open path))
+unfolding FineCommand
+open_fine _ = tt
+
+save_fine : (path : List ℕ) → FineCommand (Some (Save path))
+unfolding FineCommand
+save_fine _ = tt
+
+fine_then : {A : Type 0} (found : Option A) (next : A → Option Command)
+    → ((it : A) → found ≡ Some it → FineCommand (next it)) → FineCommand (then found next)
+fine_then (Some it) next each = each it refl
+fine_then None next _ = none_fine
+
+fine_when : (found : Option (List ℕ)) (reading : List ℕ → Option Command) (otherwise : Option Command)
+    → ((rest : List ℕ) → FineCommand (reading rest))
+    → FineCommand otherwise
+    → FineCommand (when found reading otherwise)
+fine_when (Some rest) reading otherwise each _ = each rest
+fine_when None reading otherwise _ fine = fine
+
+fine_or : (a b : Option Command) → FineCommand a → FineCommand b → FineCommand (or_else a b)
+fine_or (Some _) b fine _ = fine
+fine_or None b _ fine = fine
+
+fine_insertion : (marks : Marks) (rest : List ℕ) → FineCommand (insertion marks rest)
+fine_insertion marks rest =
+    fine_then (number (cut rest).0) _ λ at _.
+      fine_then (unescape (cut rest).1) _ λ text _.
+        fine_then (decode text) _ λ letters is. insert_fine at marks letters (decoded text letters is).0
+
+fine_range : (make : ℕ → ℕ → Command) (rest : List ℕ)
+    → ((from to : ℕ) → FineCommand (Some (make from to))) → FineCommand (range make rest)
+fine_range make rest each =
+    fine_then (number (cut rest).0) _ λ from _. fine_then (number (cut rest).1) _ λ to _. each from to
+
+fine_path : (make : List ℕ → Command) (rest : List ℕ)
+    → ((path : List ℕ) → FineCommand (Some (make path))) → FineCommand (with_path make rest)
+fine_path make rest each = fine_then (unescape rest) _ λ path _. each path
+
+fine_alone : (command : Command) (rest : List ℕ) → FineCommand (Some command) → FineCommand (alone command rest)
+fine_alone command [] fine = fine
+fine_alone command (_ ∷ _) _ = none_fine
+
+fine_parse_edit : (line : List ℕ) → FineCommand (parse_edit line)
+fine_parse_edit line =
+    fine_when (strip (bytes "insert plain ") line) (insertion (marked false false)) _ (fine_insertion (marked false false))
+      (fine_when (strip (bytes "insert bold ") line) (insertion (marked true false)) _ (fine_insertion (marked true false))
+        (fine_when (strip (bytes "insert italic ") line) (insertion (marked false true)) _ (fine_insertion (marked false true))
+          (fine_when (strip (bytes "insert both ") line) (insertion (marked true true)) _ (fine_insertion (marked true true))
+            (fine_when (strip (bytes "delete ") line) (range deletion) _ (λ rest. fine_range deletion rest delete_fine)
+              (none_fine)))))
+
+fine_parse_set : (line : List ℕ) → FineCommand (parse_set line)
+fine_parse_set line =
+    fine_when (strip (bytes "set bold on ") line) (range (setting Bold true)) _ (λ rest. fine_range (setting Bold true) rest (set_fine Bold true))
+      (fine_when (strip (bytes "set bold off ") line) (range (setting Bold false)) _ (λ rest. fine_range (setting Bold false) rest (set_fine Bold false))
+        (fine_when (strip (bytes "set italic on ") line) (range (setting Italic true)) _ (λ rest. fine_range (setting Italic true) rest (set_fine Italic true))
+          (fine_when (strip (bytes "set italic off ") line) (range (setting Italic false)) _ (λ rest. fine_range (setting Italic false) rest (set_fine Italic false))
+            (none_fine))))
+
+fine_parse_other : (line : List ℕ) → FineCommand (parse_other line)
+fine_parse_other line =
+    fine_when (strip (bytes "undo") line) (alone Undo) _ (λ rest. fine_alone Undo rest undo_fine)
+      (fine_when (strip (bytes "redo") line) (alone Redo) _ (λ rest. fine_alone Redo rest redo_fine)
+        (fine_when (strip (bytes "show") line) (alone Show) _ (λ rest. fine_alone Show rest show_fine)
+          (fine_when (strip (bytes "open ") line) (with_path Open) _ (λ rest. fine_path Open rest open_fine)
+            (fine_when (strip (bytes "save ") line) (with_path Save) _ (λ rest. fine_path Save rest save_fine)
+              (none_fine)))))
+
+fine_parse : (line : List ℕ) → FineCommand (parse line)
+fine_parse line =
+    fine_or (parse_edit line) _ (fine_parse_edit line)
+      (fine_or (parse_set line) (parse_other line) (fine_parse_set line) (fine_parse_other line))
+
+-- ---- The whole story
+
+abbrev AllCharacters : List Document → Type 0
+AllCharacters [] = Unit {0}
+AllCharacters (document ∷ rest) = AreCharacters document × AllCharacters rest
+
+abbrev FineState : State → Type 0
+FineState s = AllCharacters s.past × AreCharacters s.now × AllCharacters s.future
+
+abbrev FineResponse : Response → Type 0
+FineResponse (replies after _) = FineState after
+FineResponse (opens_file _) = Unit {0}
+FineResponse (saves_file _) = Unit {0}
+
+fine_moved : (s : State) (next : Option State) (error : String)
+    → FineState s → ((after : State) → next ≡ Some after → FineState after) → FineResponse (moved s next error)
+fine_moved s (Some after) error _ each = each after refl
+fine_moved s None error fine _ = fine
+
+fine_edit : (it : Edit) (s after : State)
+    → OfCharacters it → FineState s → edit it s ≡ Some after → FineState after
+fine_edit it s after of_it (past, now, _) = go (is_inside it s.now)
+  where
+    go : (b : Bool) → cond b (Some (state (s.now ∷ s.past) (edited it s.now) [])) None ≡ Some after
+        → FineState after
+    go true is =
+        let same : state (s.now ∷ s.past) (edited it s.now) [] ≡ after = cc only is in
+        subst FineState same ((now, past), of_edited it s.now of_it now, tt)
+    go false is = absurd (cc only is)
+
+fine_undo : (past : List Document) (now : Document) (future : List Document) (after : State)
+    → FineState (state past now future) → undo_in past now future ≡ Some after → FineState after
+fine_undo [] now future after _ is = absurd (cc only is)
+fine_undo (before ∷ past) now future after ((of_before, of_past), of_now, of_future) is =
+    let same : state past before (now ∷ future) ≡ after = cc only is in
+    subst FineState same (of_past, of_before, (of_now, of_future))
+
+fine_redo : (past : List Document) (now : Document) (future : List Document) (after : State)
+    → FineState (state past now future) → redo_in past now future ≡ Some after → FineState after
+fine_redo past now [] after _ is = absurd (cc only is)
+fine_redo past now (next ∷ future) after (of_past, of_now, (of_next, of_future)) is =
+    let same : state (now ∷ past) next future ≡ after = cc only is in
+    subst FineState same ((of_now, of_past), of_next, of_future)
+
+fine_choice : (b : Bool) (x y : Response) → FineResponse x → FineResponse y → FineResponse (cond b x y)
+fine_choice true _ _ fine _ = fine
+fine_choice false _ _ _ fine = fine
+
+fine_response : (s : State) (command : Option Command)
+    → FineState s → FineCommand command → FineResponse (respond_to s command)
+unfolding FineCommand
+fine_response s (Some (Apply it)) fine of_it =
+    fine_moved s (edit it s) _ fine λ after. fine_edit it s after of_it fine
+fine_response s (Some Undo) fine _ = fine_moved s (undo s) _ fine λ after. fine_undo s.past s.now s.future after fine
+fine_response s (Some Redo) fine _ = fine_moved s (redo s) _ fine λ after. fine_redo s.past s.now s.future after fine
+fine_response s (Some Show) fine _ = fine
+fine_response s (Some (Open path)) fine _ = fine_choice (is_path path) _ _ tt fine
+fine_response s (Some (Save path)) fine _ = fine_choice (can_save path) _ _ tt fine
+fine_response s None fine _ = fine
+
+abbrev FinePhase : Phase → Type 0
+FinePhase (waits s) = FineState s
+FinePhase (loads s _ _) = FineState s
+FinePhase (looks s _) = FineState s
+FinePhase (tries s _ _ _) = FineState s
+FinePhase (sets s _ _ _ _) = FineState s
+FinePhase (stores s _ _ _ _) = FineState s
+FinePhase (stored s _ _ _) = FineState s
+FinePhase (ready s _ _) = FineState s
+FinePhase (replaced s _) = FineState s
+FinePhase (settles s _) = FineState s
+FinePhase (abandons s _ _ _ _) = FineState s
+FinePhase (discards s _ _ _) = FineState s
+FinePhase (leaves s _ _) = FineState s
+FinePhase (answers s _) = FineState s
+FinePhase (ended s) = FineState s
+FinePhase stopped = Unit {0}
+
+fine_start : (s : State) (path : List ℕ) (rights : Option ℕ) (letter file : ℕ)
+    → FineState s → FinePhase (begins_to_store s path rights letter file)
+fine_start s path (Some _) letter file fine = fine
+fine_start s path None letter file fine = fine
+
+fine_loaded : (s : State) (content : List ℕ) (result : ReadResult)
+    → read content ≡ result → FineState s → FineState (loaded_state s result)
+fine_loaded s content (Ok document) is _ = (tt, read_is_fine content document is, tt)
+fine_loaded s content (Err _) _ fine = fine
+
+fine_story : (calls : List Exchange) (unread : List ℕ) (phase : Phase) → Story calls unread phase → FinePhase phase
+fine_story _ _ _ begins = (tt, tt, tt)
+fine_story _ _ _ (listens _ _ _ _ _ _ story _ _ _) = fine_story _ _ _ story
+fine_story _ _ _ (hears_the_end _ _ _ _ _ story _ _ _) = fine_story _ _ _ story
+fine_story _ _ _ (cannot_listen _ _ _ _ _ _ _ _ _) = tt
+fine_story _ _ _ (handles _ line _ s after reply story _ is) =
+    subst FineResponse is (fine_response s (parse line) (fine_story _ _ _ story) (fine_parse line))
+fine_story _ _ _ (opens _ _ _ _ _ _ _ story _ _ _ _ _) = fine_story _ _ _ story
+fine_story _ _ _ (opens_a_stream _ _ _ _ _ _ _ story _ _ _ _ _) = fine_story _ _ _ story
+fine_story _ _ _ (cannot_open _ _ _ _ _ _ _ story _ _ _ _) = fine_story _ _ _ story
+fine_story _ _ _ (loads_more _ _ _ _ _ _ _ _ story _ _) = fine_story _ _ _ story
+fine_story _ _ _ (has_loaded _ _ _ s _ _ content story _ _) =
+    fine_loaded s content (read content) refl (fine_story _ _ _ story)
+fine_story _ _ _ (cannot_load _ _ _ _ _ _ _ _ story _ _) = fine_story _ _ _ story
+fine_story _ _ _ (saves _ _ _ _ _ story _ _) = fine_story _ _ _ story
+fine_story _ _ _ (finds_old _ _ _ _ _ _ _ story _ _ _) = fine_story _ _ _ story
+fine_story _ _ _ (may_not_replace _ _ _ _ _ _ story _ _ _) = fine_story _ _ _ story
+fine_story _ _ _ (finds_none _ _ _ _ _ story _ _) = fine_story _ _ _ story
+fine_story _ _ _ (cannot_look _ _ _ _ _ _ story _ _) = fine_story _ _ _ story
+fine_story _ _ _ (makes _ _ _ s path rights letter file story _ _ _) =
+    fine_start s path rights letter file (fine_story _ _ _ story)
+fine_story _ _ _ (makes_a_stream _ _ _ _ _ _ _ _ story _ _ _) = fine_story _ _ _ story
+fine_story _ _ _ (is_taken _ _ _ _ _ _ _ story _ _) = fine_story _ _ _ story
+fine_story _ _ _ (cannot_make _ _ _ _ _ _ _ _ story _ _) = fine_story _ _ _ story
+fine_story _ _ _ (has_set _ _ _ _ _ _ _ _ _ story _ _) = fine_story _ _ _ story
+fine_story _ _ _ (cannot_set _ _ _ _ _ _ _ _ _ story _ _) = fine_story _ _ _ story
+fine_story _ _ _ (stores_more _ _ _ _ _ _ _ _ _ story _ _) = fine_story _ _ _ story
+fine_story _ _ _ (cannot_store _ _ _ _ _ _ _ _ _ story _ _) = fine_story _ _ _ story
+fine_story _ _ _ (has_stored _ _ _ _ _ _ _ _ story _ _) = fine_story _ _ _ story
+fine_story _ _ _ (cannot_flush _ _ _ _ _ _ _ _ story _ _) = fine_story _ _ _ story
+fine_story _ _ _ (is_ready _ _ _ _ _ _ _ _ story _ _) = fine_story _ _ _ story
+fine_story _ _ _ (cannot_close _ _ _ _ _ _ _ _ story _ _) = fine_story _ _ _ story
+fine_story _ _ _ (replaces _ _ _ _ _ _ _ story _ _) = fine_story _ _ _ story
+fine_story _ _ _ (cannot_replace _ _ _ _ _ _ _ story _ _) = fine_story _ _ _ story
+fine_story _ _ _ (opens_folder _ _ _ _ _ _ story _ _) = fine_story _ _ _ story
+fine_story _ _ _ (cannot_open_folder _ _ _ _ _ _ story _ _) = fine_story _ _ _ story
+fine_story _ _ _ (has_settled _ _ _ _ _ _ story _ _) = fine_story _ _ _ story
+fine_story _ _ _ (cannot_settle _ _ _ _ _ _ story _ _) = fine_story _ _ _ story
+fine_story _ _ _ (gives_up _ _ _ _ _ _ _ _ story _) = fine_story _ _ _ story
+fine_story _ _ _ (removes _ _ _ _ _ _ _ story _) = fine_story _ _ _ story
+fine_story _ _ _ (closes _ _ _ _ _ _ story _) = fine_story _ _ _ story
+fine_story _ _ _ (prints _ _ _ _ _ _ story _ _) = fine_story _ _ _ story
+fine_story _ _ _ (cannot_print _ _ _ _ _ _ _ _ _) = tt
+fine_story _ _ _ (has_answered _ _ _ story) = fine_story _ _ _ story
+
+pub claim6_applies : Claim6Applies
+claim6_applies calls unread s story = (fine_story calls unread (waits s) story).1

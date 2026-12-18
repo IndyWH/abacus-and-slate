@@ -1,0 +1,100 @@
+-- Copyright 2026 Herath M W I Herath. SPDX-License-Identifier: AGPL-3.0-or-later
+
+-- What the engine claims. Start here, with `Exits`, `Printed` and `IsReply`.
+
+pub mod Grammar
+pub mod Meaning
+pub mod Plain
+pub mod Machine
+
+from Prim.Native.Nat use ℕ
+from Rattle.engine.specs.Grammar use Reads, Tree
+from Rattle.engine.specs.Meaning use evaluate, show
+pub from Rattle.std.specs.System.Io use Own, all_calls
+from Rattle.std.specs.System.Io use Exchange, bytes_in, bytes_out, is_transfer
+from RattleIntegers.Integer use negsuc, pos
+from RattleLanguage.Options use all, any
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- The answer to a line
+
+-- The reply is the value of whatever tree the line reads as, or the error of the first step to fail.
+-- If the line reads as no tree, the reply says that.
+pub record IsReply (line reply : List ℕ) : Type 0 where
+  pub if_it_reads : (tree : Tree) → Reads line tree → reply ≡ show (evaluate tree)
+  pub if_not : ((tree : Tree) → ¬ Reads line tree) → reply ≡ bytes "Error: cannot read"
+
+-- ---- The input and the output
+
+-- All before the first line feed.
+abbrev pub first_line : List ℕ → List ℕ
+first_line [] = []
+first_line (byte ∷ rest) = cond (eqb byte 10) [] (byte ∷ first_line rest)
+
+abbrev pub has_line_feed : List ℕ → Bool
+has_line_feed text = any (eqb 10) text
+
+-- It reads standard input or writes standard output.
+abbrev pub is_ours : Exchange → Bool
+is_ours call = is_transfer "read" 0 call || is_transfer "write" 1 call
+
+abbrev pub has_succeeded : Exchange → Bool
+has_succeeded call = elim call.result [ pos _ ↦ true | negsuc _ ↦ false ]
+
+-- A read that had room and got nothing.
+abbrev pub is_end : Exchange → Bool
+is_end call =
+    is_transfer "read" 0 call && elim call.result [ pos n ↦ eqb n 0 | negsuc _ ↦ false ]
+
+-- This is the first line of the input, and it is whole: a line feed or the input's end came after it.
+abbrev pub IsLine : List Exchange → (line : List ℕ) → Type 0
+IsLine calls line =
+    (line ≡ first_line (bytes_in 0 calls))
+    × (has_line_feed (bytes_in 0 calls) || any is_end calls ≡ true)
+
+-- The output so far, and then `waiting`, is the right reply to the input's first line, and a line feed.
+pub record Left (calls : List Exchange) (waiting : List ℕ) : Type 0 where
+  pub only_ours : all is_ours calls ≡ true
+  pub all_succeeded : all has_succeeded calls ≡ true
+  pub line : List ℕ
+  pub is_line : IsLine calls line
+  pub reply : List ℕ
+  pub is_reply : IsReply line reply
+  pub output : bytes_out 1 calls ++ waiting ≡ reply ++ [ 10 ]
+
+-- It has printed the whole reply, and nothing else.
+abbrev pub Printed : List Exchange → Type 0
+Printed calls = Left calls []
+
+-- It has only read so far.
+pub record StillReading (calls : List Exchange) : Type 0 where
+  pub only_ours : all is_ours calls ≡ true
+  pub all_succeeded : all has_succeeded calls ≡ true
+  pub no_output : bytes_out 1 calls ≡ []
+
+abbrev pub HasRead : List Exchange → (line : List ℕ) → Type 0
+HasRead calls line = StillReading calls × IsLine calls line
+
+-- Linux refused the last read or write.
+abbrev pub HasFailed : List Exchange → Type 0
+HasFailed calls =
+    (earlier : List Exchange) × (last : Exchange) × (earlier ++ [ last ] ≡ calls)
+    × (is_ours last ≡ true)
+    × (error : ℕ) × (last.result ≡ negsuc error)
+
+-- At any moment, even if it is stopped halfway: it touches nothing else, and it prints nothing wrong.
+abbrev pub Working : List Exchange → Type 0
+Working calls =
+    (all is_ours calls ≡ true)
+    × ((bytes_out 1 calls ≡ [])
+      ⊎ ((line : List ℕ) × (reply : List ℕ) × (waiting : List ℕ) × IsLine calls line
+        × IsReply line reply
+        × (bytes_out 1 calls ++ waiting ≡ reply ++ [ 10 ])))
+
+abbrev pub Exits : (status : ℕ) → List Exchange → Type 0
+Exits status calls = ((status ≡ 0) × Printed calls) ⊎ ((status ≡ 1) × HasFailed calls)
